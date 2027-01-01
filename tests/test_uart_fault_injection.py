@@ -1,3 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2027 Simon P. <219259732+carmanspb@users.noreply.github.com>
+#
+# This file may be distributed under the terms of the GNU General Public
+# License version 3 or later.
+#
+# Part of K2 Unlocked Hardware Bus.
+# Source: https://github.com/carmanspb/k2-unlocked-hardware-bus
+
 """Host-only actual daemon syscall faults against an isolated PTY.
 
 K2_BUS_BIN and K2_UART_FAULT_SHIM name the native local executable and test

@@ -1,5 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2027 Simon P. <219259732+carmanspb@users.noreply.github.com>
+#
+# This file may be distributed under the terms of the GNU General Public
+# License version 3 or later.
+#
+# Part of K2 Unlocked Hardware Bus.
+# Source: https://github.com/carmanspb/k2-unlocked-hardware-bus
+
 # Native release payload only. Platform Services owns deployed policy,
 # service definition and log location. Klipper declares configured bus capabilities.
 set -eu

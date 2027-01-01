@@ -26,4 +26,4 @@ owns service lifecycle and deployed policy; Klipper owns the client.
 
 ## Affiliation
 
-K2 Unlocked is an independent open-source project. Creality has no affiliation with the project and does not endorse it.
+K2 Unlocked is an independent open-source project.
