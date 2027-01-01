@@ -37,6 +37,33 @@ static bool log_name(const char *name)
     }
     return true;
 }
+static bool regular_log(int fd,struct stat *st)
+{
+    return fstat(fd,st)==0 && S_ISREG(st->st_mode) && st->st_nlink==1 &&
+           (st->st_uid==0 || st->st_uid==geteuid()) && !(st->st_mode&0002) && st->st_size>=0;
+}
+/* The service's private umask must not suppress group READ of its
+ * support summary. Change only a verified singly-linked, account-owned
+ * file in the service's own group. No directory or process umask change. */
+static bool support_log_mode(int fd,const struct stat *st)
+{
+    if(st->st_gid!=getegid())return false;
+    if((st->st_mode&07777)==0640)return true;
+    return st->st_uid==geteuid() && fchmod(fd,0640)==0;
+}
+
+static bool backup_log_mode(int dir,const char *name,const struct stat *expected)
+{
+    if(expected->st_gid!=getegid())return false;
+    if((expected->st_mode&07777)==0640)return true;
+    int fd=openat(dir,name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if(fd<0)return false;
+    struct stat st;
+    bool ok=regular_log(fd,&st) && st.st_dev==expected->st_dev &&
+        st.st_ino==expected->st_ino && support_log_mode(fd,&st);
+    close(fd);
+    return ok;
+}
 /* Retain only five newest dated regular files; ignore unrelated names and
  * refuse to touch symlinks/nonregular data. Fixed storage, no allocation list. */
 static bool prune(struct bus_logger *l)
@@ -56,7 +83,8 @@ static bool prune(struct bus_logger *l)
             struct stat st;
             if(fstatat(dir,entry->d_name,&st,AT_SYMLINK_NOFOLLOW)<0 ||
                !S_ISREG(st.st_mode) || st.st_nlink!=1 ||
-               (st.st_uid!=0 && st.st_uid!=geteuid())) { closedir(stream);return false; }
+               (st.st_uid!=0 && st.st_uid!=geteuid()) || (st.st_mode&0002) ||
+               !backup_log_mode(dir,entry->d_name,&st)) { closedir(stream);return false; }
             ++count;
             if(!oldest[0] || strcmp(entry->d_name,oldest)<0) {
                 memcpy(oldest,entry->d_name,strlen(entry->d_name)+1);
@@ -70,11 +98,6 @@ static bool prune(struct bus_logger *l)
         if(unlinkat(dir,oldest,0)<0)return false;
         ++l->retired_files;l->retired_bytes+=oldest_size;
     }
-}
-static bool regular_log(int fd,struct stat *st)
-{
-    return fstat(fd,st)==0 && S_ISREG(st->st_mode) && st->st_nlink==1 &&
-           (st->st_uid==0 || st->st_uid==geteuid()) && !(st->st_mode&0002) && st->st_size>=0;
 }
 /* Recover a record boundary after an interrupted append. Scan at most
  * one capped log, never silently concatenate a new record onto old partial
@@ -107,7 +130,9 @@ static bool open_log(struct bus_logger *l)
     l->file=openat(l->dir,LOG_NAME,O_RDWR|O_CREAT|O_APPEND|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK,0640);
     struct stat st;
     if(l->file<0)return false;
-    if(!regular_log(l->file,&st)){close(l->file);l->file=-1;return false;}
+    if(!regular_log(l->file,&st) || !support_log_mode(l->file,&st)) {
+        close(l->file);l->file=-1;return false;
+    }
     l->size=(size_t)st.st_size;
     return date_at(st.st_mtime,l->day) && repair_tail(l);
 }
@@ -208,7 +233,7 @@ static size_t final_loss_record(const struct bus_logger *l,char out[LOG_LINE_MAX
 static bool compact_terminal(struct bus_logger *l,const char *data,size_t n)
 {
     if(n>LOG_LINE_MAX || !current_log(l) || !repair_tail(l))return false;
-    int out=openat(l->dir,COMPACT_NAME,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0640);
+    int out=openat(l->dir,COMPACT_NAME,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
     if(out<0)return false;
     char buf[4096];size_t kept=0;
     size_t keep_limit=LOG_LIMIT-n-LOG_LINE_MAX;
@@ -235,6 +260,8 @@ static bool compact_terminal(struct bus_logger *l,const char *data,size_t n)
     size_t receipt_n=final_loss_record(l,receipt,l->compacted_bytes+evicted);
     ok=ok && receipt_n && write_all(out,receipt,receipt_n) &&
        write_all(out,data,n) && current_log(l);
+    struct stat st;
+    if(ok)ok=regular_log(out,&st) && support_log_mode(out,&st);
     if(close(out)<0)ok=false;
     if(ok)ok=renameat(l->dir,COMPACT_NAME,l->dir,LOG_NAME)==0;
     if(ok)l->compacted_bytes+=evicted;

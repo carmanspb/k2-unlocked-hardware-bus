@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <grp.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <dirent.h>
 
@@ -58,25 +59,37 @@ static void test_search_only_ancestor(void)
 }
 
 /* Run explicitly inside a disposable user namespace with mapped UID/GID
- * 410 and 415: exact production owner/group/mode and child user. */
+ * 410, 411 and 415: exact production owner/group/mode and child user. */
 static void test_exact_namespace_permissions(void)
 {
     assert(geteuid()==0);
     char dir[]="/tmp/k2-bus-logger-ns-XXXXXX";
     assert(mkdtemp(dir));
-    char ancestor[256],child[256],path[256];
+    char ancestor[256],child[256],path[256],backup[256],older[256],date[11];
+    struct timespec ts[2];
     assert(snprintf(ancestor,sizeof(ancestor),"%s/.k2-unlocked",dir)>0);
-    assert(snprintf(child,sizeof(child),"%s/klipper",ancestor)>0);
+    assert(snprintf(child,sizeof(child),"%s/hardware-bus",ancestor)>0);
     assert(snprintf(path,sizeof(path),"%s/k2-hardware-bus.log",child)>0);
+    days_ago(1,date,ts);assert(snprintf(backup,sizeof(backup),"%s.%s",path,date)>0);
+    days_ago(2,date,ts);assert(snprintf(older,sizeof(older),"%s.%s",path,date)>0);
     assert(chmod(dir,0755)==0 && mkdir(ancestor,0700)==0 && mkdir(child,0700)==0);
-    assert(chown(ancestor,0,415)==0 && chmod(ancestor,0751)==0);
+    assert(chown(ancestor,0,411)==0 && chmod(ancestor,0751)==0);
     assert(chown(child,410,410)==0 && chmod(child,0750)==0);
     pid_t pid=fork();assert(pid>=0);
     if(!pid) {
         assert(setgroups(0,NULL)==0 && setgid(410)==0 && setuid(410)==0);
         assert(geteuid()==410 && getegid()==410);
+        umask(0077); // installed service's actual private umask
         int fd=open(ancestor,O_RDONLY|O_DIRECTORY);
         assert(fd<0);
+        // Existing 0600 current file rotates; pre-existing older backup
+        // remains and becomes readable to the same support group.
+        write_file(path,"previous day\n");
+        days_ago(1,date,ts);assert(utimensat(AT_FDCWD,path,ts,0)==0);
+        write_file(older,"older summary\n");
+        struct stat st;
+        assert(stat(path,&st)==0 && (st.st_mode&0777)==0600);
+        assert(stat(older,&st)==0 && (st.st_mode&0777)==0600);
         struct bus_logger log;
         assert(bus_logger_start(&log,path));
         bus_logger_write(&log,"exact permissions\n",18);
@@ -85,11 +98,36 @@ static void test_exact_namespace_permissions(void)
         _exit(0);
     }
     int status=0;assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && !WEXITSTATUS(status));
-    int fd=open(path,O_RDONLY);assert(fd>=0);char buf[32]={0};
-    assert(read(fd,buf,sizeof(buf))==18);close(fd);
-    assert(!strcmp(buf,"exact permissions\n"));
-    assert(unlink(path)==0 && rmdir(child)==0 && rmdir(ancestor)==0 && rmdir(dir)==0);
-    puts("exact 0751 ancestor and UID/GID410 logger permissions passed");
+    const char *paths[]={path,backup,older};
+    const char *contents[]={"exact permissions\n","previous day\n","older summary\n"};
+    for(unsigned i=0;i<3;i++) {
+        struct stat st;assert(stat(paths[i],&st)==0 &&
+            st.st_uid==410 && st.st_gid==410 && (st.st_mode&0777)==0640);
+    }
+    // Moonraker-like actual supplementary klipper group reads original
+    // exact bytes, but cannot write the files or directory. Another
+    // unrelated service UID without that group cannot open a summary.
+    for(unsigned reader=0;reader<2;reader++) {
+        pid=fork();assert(pid>=0);
+        if(!pid) {
+            gid_t groups[]={410,411,415};
+            assert(setgroups(reader?0:3,reader?NULL:groups)==0);
+            assert(setgid(reader?412:411)==0 && setuid(reader?412:411)==0);
+            for(unsigned i=0;i<3;i++) {
+                int fd=open(paths[i],O_RDONLY);
+                if(reader) {assert(fd<0 && errno==EACCES);continue;}
+                assert(fd>=0);char buf[32]={0};
+                assert(read(fd,buf,sizeof(buf))==(ssize_t)strlen(contents[i]));close(fd);
+                assert(!strcmp(buf,contents[i]));
+                assert(open(paths[i],O_WRONLY)<0 && errno==EACCES);
+            }
+            _exit(0);
+        }
+        assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && !WEXITSTATUS(status));
+    }
+    for(unsigned i=0;i<3;i++)assert(unlink(paths[i])==0);
+    assert(rmdir(child)==0 && rmdir(ancestor)==0 && rmdir(dir)==0);
+    puts("exact log permissions and supplementary-group read-only download passed");
 }
 
 int main(int argc,char **argv)
@@ -99,6 +137,7 @@ int main(int argc,char **argv)
         return 0;
     }
     assert(argc==1);
+    umask(0077);
     test_search_only_ancestor();
     char dir[]="/tmp/k2-bus-logger-XXXXXX";
     assert(mkdtemp(dir));
@@ -118,9 +157,11 @@ int main(int argc,char **argv)
     int fd=open(path,O_RDONLY);assert(fd>=0);
     char buf[1024]={0};assert(read(fd,buf,sizeof(buf))==17);close(fd);
     assert(!memcmp(buf,"structured event\n",17));
+    struct stat st;assert(stat(path,&st)==0 && (st.st_mode&0777)==0640);
     days_ago(1,date,ts);assert(snprintf(other,sizeof(other),"%s.%s",path,date)>0);
     fd=open(other,O_RDONLY);assert(fd>=0);memset(buf,0,sizeof(buf));assert(read(fd,buf,sizeof(buf))==10);close(fd);
     assert(!strcmp(buf,"prior day\n"));
+    assert(stat(other,&st)==0 && (st.st_mode&0777)==0640);
     int backups=0;DIR *stream=opendir(dir);assert(stream);struct dirent *entry;
     while((entry=readdir(stream)))if(!strncmp(entry->d_name,"k2-hardware-bus.log.",20))backups++;
     closedir(stream);assert(backups==5);
@@ -129,7 +170,7 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<10000;i++)bus_logger_write(&log,line,sizeof(line));
     bus_logger_terminal(&log,"terminal fault\n",15);
     bus_logger_close(&log);assert(!log.running);
-    struct stat st;assert(stat(path,&st)==0&&st.st_size<=1024*1024);
+    assert(stat(path,&st)==0&&st.st_size<=1024*1024 && (st.st_mode&0777)==0640);
     assert(atomic_load(&log.dropped)>0);
     fd=open(path,O_RDONLY);assert(fd>=0&&lseek(fd,-15,SEEK_END)>=0);
     memset(buf,0,sizeof(buf));assert(read(fd,buf,15)==15);close(fd);
@@ -157,7 +198,7 @@ int main(int argc,char **argv)
         assert(bus_logger_start(&log,path));
         const char *term=boot?"terminal retry2\n":"terminal retry1\n";
         bus_logger_terminal(&log,term,16);bus_logger_close(&log);assert(!log.running);
-        assert(stat(path,&st)==0&&st.st_size<=1024*1024);
+        assert(stat(path,&st)==0&&st.st_size<=1024*1024 && (st.st_mode&0777)==0640);
         fd=open(path,O_RDONLY);assert(fd>=0&&lseek(fd,-32,SEEK_END)>=0);
         memset(buf,0,sizeof(buf));assert(read(fd,buf,32)==32);close(fd);
         assert(!memcmp(buf+16,term,16));
@@ -179,6 +220,12 @@ int main(int argc,char **argv)
     memset(buf,0,sizeof(buf));assert(read(fd,buf,15)==15);close(fd);assert(!strcmp(buf,"clock conflict\n"));
     assert(unlink(path)==0);assert(symlink("missing",path)==0);
     assert(!bus_logger_start(&log,path));assert(unlink(path)==0);
+    assert(snprintf(other,sizeof(other),"%s/private",dir)>0);
+    write_file(other,"private\n");
+    assert(link(other,path)==0);
+    assert(!bus_logger_start(&log,path));
+    assert(stat(other,&st)==0 && (st.st_mode&0777)==0600);
+    assert(unlink(path)==0 && unlink(other)==0);
     stream=opendir(dir);assert(stream);
     while((entry=readdir(stream)))if(entry->d_name[0]!='.') {
         assert(snprintf(other,sizeof(other),"%s/%s",dir,entry->d_name)>0);
