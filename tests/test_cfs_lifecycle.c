@@ -580,9 +580,80 @@ static void test_invalid_known_before_tx(void)
     assert(cfs_lifecycle_init(&l,1,known,&c,74,true,true));
 }
 
+static void test_topology_expiry(void)
+{
+    struct cfs_lifecycle l;
+    struct cfs_lifecycle_context c=context();
+    struct cfs_lifecycle_task t;
+    assert(cfs_lifecycle_init(&l,1,NULL,&c,80,true,false));
+    assert(cfs_lifecycle_next(&l,&c,&t) && !l.admitted);
+    assert(cfs_lifecycle_expire(&l)==CFS_EXPIRY_CLOSED);
+    assert(l.phase==CFS_LIFE_EXPIRED && cfs_lifecycle_terminal(&l));
+    assert(!l.pending && !l.admitted && !l.devices[0].wire_verified);
+    assert(!cfs_lifecycle_next(&l,&c,&t));
+    assert(cfs_lifecycle_expire(&l)==CFS_EXPIRY_ALREADY_TERMINAL);
+
+    assert(cfs_lifecycle_init(&l,1,NULL,&c,81,true,false));
+    t=take(&l,&c);
+    assert(cfs_lifecycle_expire(&l)==CFS_EXPIRY_WAIT_CLOSURE);
+    assert(l.admitted && l.pending && !cfs_lifecycle_terminal(&l));
+    feed(&l,t,identity(1,0xa2,0x31,0));ok(&l,t,&c);
+    assert(l.devices[0].wire_verified);
+    assert(cfs_lifecycle_expire(&l)==CFS_EXPIRY_CLOSED);
+    assert(l.phase==CFS_LIFE_EXPIRED && !l.devices[0].wire_verified);
+    assert(!cfs_lifecycle_next(&l,&c,&t));
+
+    // Allocation was acknowledged, but exact App A2 has not verified
+    // the new address. The caller must fault rather than publish expiry.
+    for(unsigned variant=0;variant<3;++variant) {
+        bool loader=variant==1;
+        assert(cfs_lifecycle_init(&l,1,NULL,&c,82+variant,true,false));
+        for(unsigned i=0;i<4;++i) {
+            t=take(&l,&c);assert(t.wire.command==0xa2);
+            assert(cfs_lifecycle_finish(&l,t.id,&c,PROBE_TIMEOUT,true,true));
+        }
+        t=take(&l,&c);assert(t.wire.command==0xa1);
+        feed(&l,t,identity(0xfe,0xa1,0x31,(uint8_t)loader));ok(&l,t,&c);
+        t=take(&l,&c);assert(t.wire.command==0xa0 && l.mutation_started);
+        assert(cfs_lifecycle_expire(&l)==CFS_EXPIRY_WAIT_CLOSURE);
+        feed(&l,t,identity(1,0xa0,0x31,(uint8_t)loader));ok(&l,t,&c);
+        assert(!l.devices[0].wire_verified);
+        if(variant==2) {
+            t=take(&l,&c);assert(t.wire.command==0xa2);
+            assert(cfs_lifecycle_expire(&l)==CFS_EXPIRY_WAIT_CLOSURE);
+            feed(&l,t,identity(1,0xa2,0x31,0));ok(&l,t,&c);
+            assert(l.devices[0].wire_verified);
+            assert(cfs_lifecycle_expire(&l)==CFS_EXPIRY_CLOSED);
+            assert(l.phase==CFS_LIFE_EXPIRED);
+        } else {
+            assert(cfs_lifecycle_expire(&l)==CFS_EXPIRY_UNCERTAIN);
+            assert(l.phase==CFS_LIFE_FAILED);
+        }
+        assert(!l.devices[0].wire_verified && !cfs_lifecycle_next(&l,&c,&t));
+    }
+    // Global transition remains uncertain until full settled topology.
+    assert(cfs_lifecycle_init(&l,1,NULL,&c,84,true,false));
+    l.global_started=true;l.phase=CFS_LIFE_REINVENTORY;
+    assert(cfs_lifecycle_expire(&l)==CFS_EXPIRY_UNCERTAIN);
+    assert(l.phase==CFS_LIFE_FAILED && l.global_started);
+    assert(cfs_lifecycle_init(&l,1,NULL,&c,85,true,false));
+    l.phase=CFS_LIFE_SETTLED;
+    l.devices[0].wire_verified=true;
+    assert(cfs_lifecycle_expire(&l)==CFS_EXPIRY_CLOSED);
+    assert(l.phase==CFS_LIFE_EXPIRED && !l.devices[0].wire_verified);
+    assert(cfs_lifecycle_expire(&l)==CFS_EXPIRY_ALREADY_TERMINAL);
+    assert(cfs_lifecycle_init(&l,1,NULL,&c,86,true,false));
+    l.phase=CFS_LIFE_SETTLED;
+    l.global_started=true; // completed re-inventory, not in flight
+    l.devices[0].wire_verified=true;
+    assert(cfs_lifecycle_expire(&l)==CFS_EXPIRY_CLOSED);
+    assert(l.phase==CFS_LIFE_EXPIRED && l.global_started &&
+           !l.devices[0].wire_verified);
+}
+
 int main(void)
 {
-    test_incremental();test_global();test_safety();
+    test_topology_expiry();test_incremental();test_global();test_safety();
     test_reclaim(false,false,false);test_reclaim(true,false,false);
     test_reclaim(true,true,false);test_reclaim(false,false,true);
     test_retained(false);test_retained(true);test_reclaim_authority_loss();

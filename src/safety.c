@@ -29,7 +29,8 @@ bool k2_context_decode(const struct ipc_packet *p, uint64_t generation,
         .identity_epoch=k2_get_le(p->payload+52,8),
     };
     if(c.client_generation!=generation || c.revision<=prior_revision ||
-       c.flags&~UINT32_C(0x1ffff)) return false;
+       c.flags&~UINT32_C(0x3ffff)) return false;
+    if((c.flags&CTX_MOTOR_READY) && (!(c.flags&CTX_MOTOR_TERMINAL) || (c.flags&CTX_MOTOR_STARTUP))) return false;
     uint32_t release=c.flags&CTX_RELEASE_MASK;
     if(release&&(release&(release-1))) return false;
     if((c.flags&CTX_PAUSED) && !(c.flags&CTX_PRINTING)) return false;
@@ -61,7 +62,7 @@ bool k2_request_decode(const struct ipc_packet *p, struct k2_request *out)
     };
     memcpy(r.scope_uid,p->payload+24,K2_UID_SIZE);
     if (r.scope_address>4 || r.scope_mask>15 || p->payload[22] || !r.revision || !r.attempts ||
-        r.attempts>3 || (r.flags&~31) ||
+        r.attempts>3 || (r.flags&~63) ||
         b[1]<3 || (size_t)b[1]+1!=n)
         return false;
     if(!k2_build_frame(b[0],b[2],b[3],b+4,n-4,&r.frame))
@@ -83,6 +84,13 @@ bool k2_context_allows(const struct k2_context *c, uint64_t owner_generation,
     case SAFETY_MOTOR_RUNTIME:
         return c->motor_generation && (f&CTX_STRAP_RESTORED) &&
                ((f&CTX_MOTOR_TERMINAL) || (f&CTX_MOTOR_STARTUP));
+    case SAFETY_DRIVER_READY:
+        return c->motor_generation && (f&CTX_STRAP_RESTORED) &&
+               !(f&CTX_CFS_PATH) &&
+               (((f&CTX_MOTOR_STARTUP) && (f&CTX_IDLE) &&
+                 !(f&(CTX_PRINTING|CTX_HOMING))) ||
+                ((f&CTX_MOTOR_READY) && (f&CTX_MOTOR_TERMINAL) && (f&CTX_HOMING) &&
+                 !(f&CTX_MOTOR_STARTUP)));
     case SAFETY_MOTOR_SERVICE:
         return c->motor_generation && (f&CTX_STRAP_RESTORED) &&
                (f&CTX_IDLE) && (f&(CTX_MOTOR_STARTUP|CTX_MOTOR_TERMINAL)) &&

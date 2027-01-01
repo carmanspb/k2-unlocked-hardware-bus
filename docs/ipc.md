@@ -2,11 +2,11 @@
 
 The daemon exclusively owns one UART. Klippy and the diagnostic client use a local Linux `AF_UNIX SOCK_SEQPACKET` endpoint with a private directory and same-effective-UID peer verification. The current protocol does not yet implement the final multi-principal RFID service ACL. It has no network listener.
 
-All integers are unsigned little-endian. A packet is at most 2048 bytes. The 16-byte header is `<2sBBBBHQ>`: magic "K2", version 3, kind, status, reserved zero, payload size, nonzero monotonic request ID. Unknown versions, invalid size, repeated IDs, and malformed packets are rejected. A completion uses kind 128 and the original request ID; status 0 means OK, 1 BUSY, 2 INVALID, 3 TIMEOUT, 4 AMBIGUOUS, 5 CANCELLED, 6 FAULT, 7 BLOCKED_LOADER (requires idle recovery), 8 DEFERRED, 9 READ_FENCED, 10 LEASE_CONFLICT (event protection verification not transmitted). ABI 1 and 2 peers are refused at HELLO; no mixed-version operation or fallback. Never interpret an uncertain mutation as a retryable timeout.
+All integers are unsigned little-endian. A packet is at most 2048 bytes. The 16-byte header is `<2sBBBBHQ>`: magic "K2", version 4, kind, status, reserved zero, payload size, nonzero monotonic request ID. Unknown versions, invalid size, repeated IDs, and malformed packets are rejected. A completion uses kind 128 and the original request ID; status 0 means OK, 1 BUSY, 2 INVALID, 3 TIMEOUT, 4 AMBIGUOUS, 5 CANCELLED, 6 FAULT, 7 BLOCKED_LOADER (requires idle recovery), 8 DEFERRED, 9 READ_FENCED, 10 LEASE_CONFLICT (event protection verification not transmitted). Status 11 NOT_READY is a readiness cutoff, not an admitted timeout. ABI 1–3 peers are refused at HELLO; no mixed-version operation or fallback. Never interpret an uncertain mutation as a retryable timeout.
 
 | Kind | Request payload | Successful response payload |
 |---|---|---|
-| 1 HELLO | Empty diagnostic role; or byte K for exclusive Klipper role in normal or isolated protocol mode | Empty for diagnostic role, otherwise `<QQQBBBB>` service instance, client generation, event watermark, verified motor mask, verified CFS mask, expected motor mask, expected belt mask (new client verified masks zero) |
+| 1 HELLO | Empty diagnostic role; or three bytes K, configured motor-address mask, configured belt-address mask for exclusive Klipper role | Empty for diagnostic role, otherwise `<QQQBBBB>` service instance, client generation, event watermark, verified motor mask, verified CFS mask, expected motor mask, expected belt mask (new client verified masks zero) |
 | 2 INVENTORY | Configured target count (1–4) | Read-only lab inventory observation |
 | 3 CANCEL | `<Q>` request ID | Empty; cancellation does not relinquish an already-transmitted physical lease |
 | 4 PING | Empty | Current service/client generation pair for Klipper, empty diagnostic |
@@ -19,11 +19,11 @@ All integers are unsigned little-endian. A packet is at most 2048 bytes. The 16-
 | 12 QUIESCE | `<QQ>` client generation and current revision | Empty only when verified idle, no session/active/queued work |
 | 13 CFS_RECLAIM | Revision `u64` and four `<B12s>` exact lost identities verified against retained map | One-byte recovered mask; ambiguous topology is failure |
 
-REQUEST flags: bit0 idle-only atomic admission, bit1 bounded priority hint, bit2 collection, bit3 periodic protection, bit4 unexpected kinematic protection event verification. The adapter, not the caller hint, derives critical class, scope and wire response rules. A BUSY result never represents a transmitted timeout. The service does not replay uncertain requests automatically. The upstream caller remains responsible for explicit policy, within current authorized state.
+REQUEST flags: bit0 idle-only atomic admission, bit1 bounded priority hint, bit2 collection, bit3 periodic protection, bit4 unexpected kinematic protection event verification, bit5 XY driver readiness. The adapter, not the caller hint, derives critical class, scope and wire response rules. A BUSY result never represents a transmitted timeout. The service does not replay uncertain requests automatically. The upstream caller remains responsible for explicit policy, within current authorized state.
 
 Event verification (bit4) is restricted to the exact kinematic motor protection singleton (0x81–0x84, function 0x0c, payload 0x0b, one attempt, source 250 ms response class, no session/collection/idle-only/periodic flag), ready terminal motor context outside homing/startup. A no-payload LEASE_CONFLICT completion is only emitted before TX when an adapter-declared extended operation already owns transmitted, unresolved wire bytes. Process the normal bounded UART RX batch before deciding; a matched terminal in the processed batch or closing is not an unresolved transaction. Unparsed backlog cannot indefinitely defer verification and is not proof of either terminal absence or confirmed fault. An ordinary short lease, queue, quiet guard or session alone is not a conflict. No lease preemption or physical stop confirmation follows from this result.
 
-Context flags: idle (0), printing/paused (1), homing (2), CFS path operation (3), motor startup (4), verified strap held (5), verified strap restored (6), side reader eligible (7), startup terminal (8), shutdown (9), paused (10), exact reclaim physically safe (11), one-hot CFS release address (12–15), independent motor terminal (16). Context is authoritative only from the authenticated Klipper principal using actual current module state; a host claim alone is not wire identity or physical closure proof.
+Context flags: idle (0), printing/paused (1), homing (2), CFS path operation (3), motor startup (4), verified strap held (5), verified strap restored (6), side reader eligible (7), startup terminal (8), shutdown (9), paused (10), exact reclaim physically safe (11), one-hot CFS release address (12–15), independent motor terminal (16), independently verified motor-ready application state (17). Context is authoritative only from the authenticated Klipper principal using actual current module state; a host claim alone is not wire identity or physical closure proof.
 
 CFS_INIT snapshot starts `<BQQB>`: lifecycle phase (4 settled, 5 failed, 6 retained identity changed), service instance, inventory generation, verified count. Four addressed records follow. Each is `<8B12s>`: wire-verified, policy fact, presence fact, hub fact, cache fact, slot mask, hub mask, mode, UID; then `<H>` cache-frame length and exact bounded cache frame if observed. A verified identity is not universal printer/path readiness.
 
@@ -33,8 +33,17 @@ The service socket rejects a second Klipper principal. An acknowledged quiesce p
 
 ## Qualification boundary
 
-The service uses an explicitly selected supported model and verifies real
-UART transmit closure in normal mode. Native lifecycle is the exclusive
+Normal mode verifies real UART transmit closure and starts without a model
+selection. The authenticated Klipper principal declares configured lanes in
+HELLO: motor bits 0–3 represent addresses 0x81–0x84, X/Y bits are required by
+the existing motor configuration, and optional belt bits 0–1 represent
+0x21–0x22. The daemon rejects unknown masks, returns the accepted masks in its
+initial snapshot, and keeps them immutable for that client generation.
+Capability declaration is not device presence: mutation and runtime
+operations still require current wire verification. A clean disconnect
+revokes capability and verified state before another principal can register.
+Explicit isolated fixtures may constrain a declared mask; the one-byte legacy
+test HELLO is not admitted in normal mode. Native lifecycle is the exclusive
 topology assignment owner. Reclaim cannot adopt a different UID or assign
 a new identity during a retained job. Emulator-only tests do not establish
 physical motor timing or independent remote feeder stop behavior.
@@ -90,3 +99,9 @@ An explicit device-declared error and a standby read timeout remain their
 original typed results. The shutdown does not prove that remote feeder
 motion has physically stopped; an independent verified stop path is a
 separate physical qualification concern.
+
+## Driver readiness and topology cutoffs
+
+Flag bit5 is restricted to the addressed X/Y control-query singleton with one attempt and no session or additional operation flags except priority. Admission requires verified motor identity, restored strap, and current idle startup or actual homing authority with motor-ready state. The operation completes when a fully valid three-boolean response reports active enable input and controller and driver enabled. A uniquely matched explicit not-ready observation may continue only after verified clean lease closure, with the original service-configured deadline and current scope. No retries follow malformed, missing, ambiguous or fenced responses. Cutoff without active unresolved wire work returns NOT_READY, not verified readiness.
+
+The service-configured CFS topology cutoff prohibits further lifecycle admission after expiry. Already admitted operations retain normal closure and fault semantics. A clean expired init returns terminal phase 9 with no new verified facts; a clean expired reclaim returns NOT_READY without adopting new identities. Unverified assignment or global transition invalidates topology and follows the protective fault path. Topology completion does not establish physical filament path readiness.

@@ -5,7 +5,7 @@ import struct
 from .k2_hardware_bus import (
     HEADER, IPC_VERSION, MAX_PACKET, HELLO, INVENTORY, CANCEL, PING,
     QUERY_STATE, COMPLETE, OK, BUSY, INVALID, TIMEOUT, AMBIGUOUS,
-    CANCELLED, FAULT, BLOCKED_LOADER, DEFERRED, FENCED, LEASE_CONFLICT,
+    CANCELLED, FAULT, BLOCKED_LOADER, DEFERRED, FENCED, LEASE_CONFLICT, NOT_READY,
 )
 
 HELLO_SNAPSHOT = struct.Struct("<QQQBBBB")
@@ -28,7 +28,7 @@ def _decode(packet):
     magic, version, kind, status, reserved, length, ident = HEADER.unpack_from(packet)
     if (magic != b"K2" or version != IPC_VERSION or
             kind not in (COMPLETE, CFS_PROGRESS, FAULT_EVENT) or reserved or
-            status not in range(11) or not ident or length != len(packet) - HEADER.size):
+            status not in range(12) or not ident or length != len(packet) - HEADER.size):
         raise ValueError("invalid completion")
     payload = packet[HEADER.size:]
     if kind == FAULT_EVENT:

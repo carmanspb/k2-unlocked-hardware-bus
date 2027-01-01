@@ -37,5 +37,9 @@ bool k2_motor_reply_matches(const struct k2_motor_op *op,
 bool k2_motor_recovery_healthy(const struct k2_motor_op *op,
                                const struct k2_frame *frame);
 bool k2_motor_recovery_event(const struct k2_frame *frame);
+/* A fully valid decoded driver observation, separate from wire ownership. */
+enum k2_readiness { READINESS_INVALID, READINESS_PENDING, READINESS_READY };
+enum k2_readiness k2_motor_driver_readiness(const struct k2_motor_op *,
+                                            const struct k2_frame *);
 bool k2_motor_qualified_chatter(const struct k2_frame *frame);
 #endif

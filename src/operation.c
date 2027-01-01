@@ -36,10 +36,17 @@ static bool describe_motor(struct k2_work *out)
            r->attempts!=1 || r->token || r->response_ms>250 ||
            (r->flags&(REQ_IDLE_ONLY|REQ_PERIODIC|REQ_COLLECTION))) return false;
     }
+    if(r->flags&REQ_DRIVER_READY) {
+        if(m->action!=MOTOR_PROTECTION || m->address<0x81 || m->address>0x82 ||
+           m->function!=5 || m->request_opcode!=4 || r->frame.len!=7 ||
+           r->attempts!=1 || r->token ||
+           (r->flags&~(REQ_DRIVER_READY|REQ_PRIORITY_HINT))) return false;
+    }
     out->family=FAMILY_MOTOR;
     out->response=m->silent?RESPONSE_SILENT:RESPONSE_SINGLE;
     out->safety=motor_scope(m);
-    out->critical=m->priority_allowed;
+    if(r->flags&REQ_DRIVER_READY) out->safety=SAFETY_DRIVER_READY;
+    out->critical=m->priority_allowed || (r->flags&REQ_DRIVER_READY);
     out->mutation=m->mutation;
     out->retry_safe=m->safe_retry&&!m->mutation;
     if(!out->mutation && out->response==RESPONSE_SINGLE) {
@@ -70,7 +77,7 @@ static bool describe_cfs(struct k2_work *out)
 {
     struct k2_request *r=&out->request;
     struct cfs_wire_op *c=&out->device.cfs;
-    if((r->flags&(REQ_PERIODIC|REQ_EVENT_VERIFY)) || !cfs_describe_frame(&r->frame,c)) return false;
+    if((r->flags&(REQ_PERIODIC|REQ_EVENT_VERIFY|REQ_DRIVER_READY)) || !cfs_describe_frame(&r->frame,c)) return false;
     bool collect=c->kind==CFS_DISCOVERY_COLLECTION ||
                  c->kind==CFS_ASSIGN_COLLECTION;
     if(r->response_ms>c->max_response_ms ||
@@ -106,11 +113,20 @@ enum cfs_reply_result k2_work_match(const struct k2_work *w,
 {
     if(w->family==FAMILY_MOTOR) {
         enum k2_motor_reply_result r=k2_motor_classify_reply(&w->device.motor,f);
+        if(r==MOTOR_REPLY_MATCHED && (w->request.flags&REQ_DRIVER_READY) &&
+           k2_work_readiness(w,f)==READINESS_INVALID)
+            return CFS_REPLY_INVALID;
         return r==MOTOR_REPLY_MATCHED?CFS_REPLY_MATCHED:
                r==MOTOR_REPLY_INVALID?CFS_REPLY_INVALID:CFS_REPLY_UNRELATED;
     }
     struct k2_identity id;
     return cfs_classify_reply(&w->device.cfs,f,&id);
+}
+
+enum k2_readiness k2_work_readiness(const struct k2_work *w,const struct k2_frame *f)
+{
+    if(w->family!=FAMILY_MOTOR || w->safety!=SAFETY_DRIVER_READY) return READINESS_INVALID;
+    return k2_motor_driver_readiness(&w->device.motor,f);
 }
 
 bool k2_work_recovery_healthy(const struct k2_work *w,const struct k2_frame *f)

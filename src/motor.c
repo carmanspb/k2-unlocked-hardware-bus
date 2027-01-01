@@ -304,3 +304,15 @@ bool k2_motor_qualified_chatter(const struct k2_frame *f)
            f->bytes[1] == 0x22 && f->bytes[3] == 0 &&
            f->bytes[4] == 0 && f->bytes[5] == 1;
 }
+
+enum k2_readiness k2_motor_driver_readiness(const struct k2_motor_op *op,
+                                            const struct k2_frame *f)
+{
+    if(op->action!=MOTOR_PROTECTION || op->address<0x81 || op->address>0x82 ||
+       op->function!=5 || op->request_opcode!=4 || f->len!=9 ||
+       f->bytes[3]!=0 || k2_motor_classify_reply(op,f)!=MOTOR_REPLY_MATCHED)
+        return READINESS_INVALID;
+    const uint8_t *p=f->bytes+5;
+    if(p[0]>1 || p[1]>1 || p[2]>1) return READINESS_INVALID;
+    return !p[0] && p[1] && p[2]?READINESS_READY:READINESS_PENDING;
+}

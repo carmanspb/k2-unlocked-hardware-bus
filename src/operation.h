@@ -15,6 +15,8 @@ struct k2_work {
     enum k2_safety_kind safety;
     bool critical, mutation, retry_safe, blocks_event_verification;
     enum recovery_class recovery_class;
+    /* Absolute cutoff assigned once by daemon, never by client. */
+    uint64_t readiness_deadline;
     struct k2_request request;
     union { struct k2_motor_op motor; struct cfs_wire_op cfs; } device;
 };
@@ -22,6 +24,7 @@ bool k2_work_describe(const struct k2_request *, struct k2_work *);
 enum cfs_reply_result k2_work_match(const struct k2_work *,
                                     const struct k2_frame *);
 /* Adapter-owned eligibility and observations, not transport policy. */
+enum k2_readiness k2_work_readiness(const struct k2_work *,const struct k2_frame *);
 bool k2_work_recovery_healthy(const struct k2_work *,const struct k2_frame *);
 bool k2_work_recovery_scope(const struct k2_work *,const struct k2_context *,const struct k2_context *);
 bool k2_work_recovery_identity(const struct k2_work *,const struct k2_frame *,

@@ -14,6 +14,7 @@ enum recovery_flag {
     RECOVERY_PREVALID=1, RECOVERY_TRAILING_CRC=2, RECOVERY_FINITE_CHATTER=4
 };
 struct recovery_policy { uint8_t flags[RECOVERY_CLASS_COUNT]; uint64_t fingerprint; };
+bool readiness_policy_load(const char *path,uint32_t *motor_xy_driver_ready_ms,uint32_t *cfs_topology_ready_ms);
 bool recovery_policy_load(const char *path,struct recovery_policy *out);
 static inline bool recovery_enabled(const struct recovery_policy *p,
                                     enum recovery_class c,enum recovery_flag f)

@@ -17,7 +17,7 @@ enum cfs_lifecycle_phase {
     CFS_LIFE_INVENTORY, CFS_LIFE_ADDRESSING, CFS_LIFE_REINVENTORY,
     CFS_LIFE_GATHERING, CFS_LIFE_SETTLED, CFS_LIFE_FAILED,
     CFS_LIFE_IDENTITY_CHANGED, CFS_LIFE_AUTHORITY_CANCELLED,
-    CFS_LIFE_LOADER_BLOCKED
+    CFS_LIFE_LOADER_BLOCKED, CFS_LIFE_EXPIRED
 };
 enum cfs_fact {
     CFS_FACT_UNKNOWN, CFS_FACT_PENDING, CFS_FACT_OBSERVED,
@@ -108,6 +108,15 @@ bool cfs_lifecycle_finish(struct cfs_lifecycle *life, uint64_t id,
                           const struct cfs_lifecycle_context *context,
                           enum probe_result outcome,
                           bool closure_proven, bool tx_complete);
+/* Called by the reactor after the immutable overall topology cutoff.
+ * Never release an admitted wire lease: finish its legal closure first.
+ * An expired topology is not a ready device map. Unverified allocation or
+ * global transition remains a transport-level protective fault. */
+enum cfs_expiry_result {
+    CFS_EXPIRY_ALREADY_TERMINAL, CFS_EXPIRY_WAIT_CLOSURE,
+    CFS_EXPIRY_CLOSED, CFS_EXPIRY_UNCERTAIN
+};
+enum cfs_expiry_result cfs_lifecycle_expire(struct cfs_lifecycle *life);
 void cfs_lifecycle_cancel(struct cfs_lifecycle *life);
 bool cfs_lifecycle_terminal(const struct cfs_lifecycle *life);
 

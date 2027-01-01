@@ -45,6 +45,11 @@ static void complete_quiesce(struct bus *s,unsigned i)
     s->verified_motors=0;
     s->verified_belts=0;
     s->cfs_verified_mask=0;
+    if(!s->fixture_capabilities) {
+        s->expected_motors=0;
+        s->expected_belts=0;
+        s->capabilities_bound=false;
+    }
 }
 
 static void control_failure(struct bus *s,unsigned i)
@@ -286,8 +291,24 @@ static void register_client(struct bus *s,unsigned i,const struct ipc_packet *p)
     if(!p->size) {
         c->hello=true;
         simple(s,i,p->id,IPC_OK);
-    } else if(s->protocol_mode && p->size==1 && p->payload[0]=='K' &&
-              s->klipper_owner<0) {
+    } else if(s->protocol_mode && p->payload[0]=='K' &&
+              s->klipper_owner<0 && (p->size==3 || (!s->strict_temt && p->size==1))) {
+        /* Authenticated configured capabilities, frozen for the principal
+         * generation. A fixture model may check them; normal transport
+         * has no model name and no device family inferred from a board. */
+        if(p->size==3) {
+            uint8_t motors=p->payload[1],belts=p->payload[2];
+            if((motors&~0x0fu) || (belts&~0x03u) ||
+               (motors&0x03u)!=0x03u ||
+               (s->capabilities_bound &&
+                (s->expected_motors!=motors || s->expected_belts!=belts))) {
+                simple(s,i,p->id,IPC_INVALID);
+                return;
+            }
+            s->expected_motors=motors;
+            s->expected_belts=belts;
+            s->capabilities_bound=true;
+        }
         c->hello=true;
         c->klipper=true;
         s->klipper_owner=(int)i;
@@ -328,6 +349,10 @@ static bool quarantined(const struct bus *s,const struct k2_work *w)
 
 enum ipc_status work_fence_status(const struct bus *s,const struct k2_work *w)
 {
+    if(w->family==FAMILY_MOTOR && w->device.motor.action==MOTOR_WAKE)
+        for(unsigned i=0;i<s->quarantine_count;i++)
+            if(s->quarantine[i].address>=0x81 && s->quarantine[i].address<=0x84)
+                return IPC_AMBIGUOUS;
     if(!quarantined(s,w)) return IPC_OK;
     // A read blocked by a prior mutation wildcard still sent no bytes.
     // Keep the wildcard itself unchanged; do not report an admitted read.
@@ -398,6 +423,9 @@ bool work_allowed(const struct bus *s,const struct client *c,
     if(!s->protocol_mode || !c->klipper ||
        !k2_context_allows(&c->context,c->generation,r->revision,w->safety))
         return false;
+    if((r->flags&REQ_DRIVER_READY) &&
+       (!s->motor_xy_driver_ready_ms || !s->capabilities_bound ||
+        !(s->verified_motors&(1u<<(w->device.motor.address-0x81))))) return false;
     if((r->flags&REQ_EVENT_VERIFY) &&
        ((c->context.flags&(CTX_HOMING|CTX_MOTOR_STARTUP)) ||
         !(c->context.flags&CTX_MOTOR_TERMINAL))) return false;
@@ -411,19 +439,19 @@ bool work_allowed(const struct bus *s,const struct client *c,
        w->device.cfs.safety==CFS_PATH_MUTATION &&
        blocked_key(s,(struct wire_key){.address=w->device.cfs.address,.function=0x0a}))
         return false;
-    if(w->family==FAMILY_MOTOR && s->model_selected &&
+    if(w->family==FAMILY_MOTOR && s->capabilities_bound &&
        (w->device.motor.action==MOTOR_BELT_READ ||
         w->device.motor.action==MOTOR_BELT_WRITE) &&
        !(s->expected_belts&(1u<<(w->device.motor.address-0x21))))
         return false;
-    if(w->family==FAMILY_MOTOR && s->model_selected &&
+    if(w->family==FAMILY_MOTOR && s->capabilities_bound &&
        w->device.motor.address>=0x81 && w->device.motor.address<=0x84) {
         unsigned bit=1u<<(w->device.motor.address-0x81);
         if(!(s->expected_motors&bit)) return false;
         if(w->device.motor.action!=MOTOR_STARTUP_PROBE &&
            !(s->verified_motors&bit)) return false;
     }
-    return (!w->mutation || mutation_allowed(s,c,w)) && !quarantined(s,w);
+    return (!w->mutation || mutation_allowed(s,c,w)) && work_fence_status(s,w)==IPC_OK;
 }
 
 static bool pending_work(const struct client *c)
@@ -490,9 +518,11 @@ static void submit_work(struct bus *s,unsigned i,const struct ipc_packet *p)
     for(unsigned k=first;k<end;k++) {
         if(c->pending[k].used) continue;
         uint64_t now=mono_ns();
+        if(r.flags&REQ_DRIVER_READY)
+            w.readiness_deadline=now+(uint64_t)s->motor_xy_driver_ready_ms*NS_MS;
         c->pending[k]=(struct pending_work){.used=true,.id=p->id,
             .sequence=++s->work_sequence,.work=w,.context=c->context,.enqueued_ns=now,
-            .expiry_ns=now+(w.critical?LAB_CRITICAL_LIMIT_NS:LAB_QUEUE_LIMIT_NS)};
+            .expiry_ns=w.readiness_deadline?w.readiness_deadline:now+(w.critical?LAB_CRITICAL_LIMIT_NS:LAB_QUEUE_LIMIT_NS)};
         return;
     }
     trace_refusal(s,i,p->id,&w,IPC_BUSY,REFUSAL_QUEUE_FULL,0);
@@ -726,15 +756,18 @@ void lifecycle_reply(struct bus *s)
         // Without an address-specific proof of unaffected topology after
         // ambiguous reclaim, do not keep older mutation capability alive.
         if(l->phase==CFS_LIFE_SETTLED) reclaim_quarantine(s,(uint8_t)(recovered&l->reassigned_mask));
-        else if(l->phase!=CFS_LIFE_AUTHORITY_CANCELLED && l->phase!=CFS_LIFE_LOADER_BLOCKED) s->cfs_verified_mask=0;
-        if(!journal_store(&s->journal,JOURNAL_CLEAN,0,0,s->quarantine,s->quarantine_count)) {
+        else if(l->phase!=CFS_LIFE_AUTHORITY_CANCELLED && l->phase!=CFS_LIFE_LOADER_BLOCKED &&
+                l->phase!=CFS_LIFE_EXPIRED) s->cfs_verified_mask=0;
+        if(s->lease.state==WIRE_IDLE &&
+           !journal_store(&s->journal,JOURNAL_CLEAN,0,0,s->quarantine,s->quarantine_count)) {
             bus_fault(s,FAULT_INTERNAL);
             return;
         }
         struct ipc_packet result={.kind=IPC_COMPLETE,.id=s->cfs_request_id,
             .result=l->phase==CFS_LIFE_SETTLED?IPC_OK:
                     l->phase==CFS_LIFE_AUTHORITY_CANCELLED?IPC_CANCELLED:
-                    l->phase==CFS_LIFE_LOADER_BLOCKED?IPC_BLOCKED_LOADER:IPC_AMBIGUOUS};
+                    l->phase==CFS_LIFE_LOADER_BLOCKED?IPC_BLOCKED_LOADER:
+                    l->phase==CFS_LIFE_EXPIRED?IPC_NOT_READY:IPC_AMBIGUOUS};
         if(result.result==IPC_OK) {result.size=1;result.payload[0]=recovered;}
         s->cfs_active=false;
         if(s->clients[i].fd>=0 && s->clients[i].generation==s->cfs_owner_generation)
@@ -772,7 +805,8 @@ void lifecycle_reply(struct bus *s)
         }
     }
     p.size=(uint16_t)pos;
-    if(!journal_store(&s->journal,JOURNAL_CLEAN,0,0,s->quarantine,s->quarantine_count)) {
+    if(s->lease.state==WIRE_IDLE &&
+       !journal_store(&s->journal,JOURNAL_CLEAN,0,0,s->quarantine,s->quarantine_count)) {
         bus_fault(s,FAULT_INTERNAL);
         return;
     }
@@ -819,6 +853,7 @@ static void start_cfs_lifecycle(struct bus *s,unsigned i,const struct ipc_packet
     s->cfs_verified_mask=0;
     if(!retained) s->cfs_retained_mask=0;
     s->cfs_active=true;
+    s->cfs_deadline=s->cfs_topology_ready_ms?mono_ns()+(uint64_t)s->cfs_topology_ready_ms*NS_MS:0;
     s->cfs_progress_seq=0;
     lifecycle_progress(s);
 }
@@ -860,6 +895,7 @@ static void start_cfs_reclaim(struct bus *s,unsigned i,const struct ipc_packet *
         simple(s,i,p->id,IPC_INVALID);
         return;
     }
+    s->cfs_deadline=s->cfs_topology_ready_ms?mono_ns()+(uint64_t)s->cfs_topology_ready_ms*NS_MS:0;
     s->cfs_verified_mask &= (uint8_t)~lost;
     s->cfs_progress_seq=0;
     lifecycle_progress(s);

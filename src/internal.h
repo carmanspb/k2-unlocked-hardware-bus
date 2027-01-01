@@ -33,6 +33,7 @@ void trace_lease_detail(struct bus *,bool terminal);
 void trace_event_conflict(const struct bus *,const struct client *,const struct pending_work *,uint64_t);
 bool trace_recovery_selected(const struct bus *);
 void trace_completion(const struct bus *,uint64_t,enum ipc_status);
+void trace_readiness(const struct bus *,uint64_t,uint64_t,uint64_t,const char *,unsigned,enum ipc_status);
 void trace_refusal(struct bus *,unsigned,uint64_t,const struct k2_work *,enum ipc_status,enum refusal_reason,uint64_t);
 void trace_request(const char *,const struct bus *,uint64_t,const struct k2_work *,
                    unsigned,uint64_t);

@@ -83,6 +83,11 @@ The daemon health response reports bounded counters from `struct bus`, rather th
 
 When investigating latency, distinguish queue delay, transmission, response collection, and closure rather than adding them into one unexplained startup delay. Compare matched operation types and scope; a lower queue duration alone is not proof of physical motor response.
 
+A `readiness_completion` record identifies the original request, daemon/client
+generation, scope, address, cutoff, and completion status. A NOT_READY cutoff
+is distinct from an admitted wire timeout; individual not-ready samples are
+not emitted by default.
+
 ## Diagnostic writer
 
 `src/logger.c` owns the bounded diagnostic sink. The reactor writes bounded events to a nonblocking producer pipe; an independent writer handles persistent output. Disk writes, date-based rotation, partial-tail repair, and compaction remain off the normal transport hot path. Initial logger setup is separate from normal request dispatch.

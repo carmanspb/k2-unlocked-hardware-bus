@@ -6,6 +6,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <sys/stat.h>
 
 static bool lab_marker(const char *path)
@@ -32,15 +33,16 @@ int main(int argc, char **argv)
                    strcmp(argv[1],"--lab-read-only") &&
                    strcmp(argv[1],"--emulator-protocol"))) {
         fprintf(stderr,"usage: %s --serve|--lab-read-only|--emulator-protocol TTY PRIVATE_SOCKET "
-                "[--quiet-us 0..8000] [--model plus|pro | --emulator-model plus|pro|base] [--synthetic-pty|--scribbler-lab-marker PATH] --policy PATH [--diagnostic-trace] [--log-file PATH]\n",argv[0]);
+                "[--quiet-us 0..8000] [--emulator-model plus|pro|base] [--ready-fd FD] [--synthetic-pty|--scribbler-lab-marker PATH] --policy PATH [--readiness-policy PATH] [--diagnostic-trace] [--log-file PATH]\n",argv[0]);
         return 2;
     }
     unsigned long quiet_us=8000;
+    int ready_fd=-1;
     uint8_t expected_motors=0,expected_belts=0;
     bool production=!strcmp(argv[1],"--serve");
     bool protocol=production||!strcmp(argv[1],"--emulator-protocol");
     bool synthetic_pty=false,host_pty_test=false,model_selected=false,diagnostics=false;
-    const char *marker=NULL, *policy_path=NULL, *log_path=NULL;
+    const char *marker=NULL, *policy_path=NULL, *log_path=NULL,*readiness_path=NULL;
     for(int i=4;i<argc;i+=2) {
         if(!strcmp(argv[i],"--diagnostic-trace")) { diagnostics=true; i--; continue; }
         if(!production && !strcmp(argv[i],"--host-pty-test") && !strncmp(argv[2],"/dev/pts/",9)) {
@@ -60,13 +62,24 @@ int main(int argc, char **argv)
         } else if(!strcmp(argv[i],"--policy")) {
             if(policy_path)return 2;
             policy_path=argv[i+1];
+        } else if(!strcmp(argv[i],"--readiness-policy")) {
+            if(readiness_path)return 2;
+            readiness_path=argv[i+1];
+        } else if(!strcmp(argv[i],"--ready-fd")) {
+            char *end;
+            errno=0;
+            long fd=strtol(argv[i+1],&end,10);
+            if(ready_fd>=0 || errno || *end || !argv[i+1][0] || fd<3 || fd>INT_MAX)return 2;
+            ready_fd=(int)fd;
         } else if(!strcmp(argv[i],"--quiet-us")) {
+            /* Physical guard is a protocol constraint, not a readiness sleep. */
+            if(production)return 2;
             char *end;
             errno=0;
             quiet_us=strtoul(argv[i+1],&end,10);
             if(errno||*end||!argv[i+1][0]||quiet_us>8000) return 2;
-        } else if(protocol && !model_selected &&
-                  !strcmp(argv[i],production?"--model":"--emulator-model")) {
+        } else if(!production && protocol && !model_selected &&
+                  !strcmp(argv[i],"--emulator-model")) {
             model_selected=true;
             if(!strcmp(argv[i+1],"plus")) {
                 expected_motors=15;
@@ -83,9 +96,15 @@ int main(int argc, char **argv)
             else return 2;
         } else return 2;
     }
-    if(production && !model_selected) {
-        fprintf(stderr,"Hardware Bus requires an installed model.\n");
-        return 2;
+    if(ready_fd>=0) {
+        /* Generic supervisor readiness channel, not an installed service
+         * convention. Never block or write into an arbitrary regular file. */
+        struct stat st;
+        int flags=fcntl(ready_fd,F_GETFL);
+        if(flags<0 || (flags&O_ACCMODE)==O_RDONLY ||
+           fstat(ready_fd,&st)<0 || (!S_ISFIFO(st.st_mode) && !S_ISSOCK(st.st_mode)) ||
+           fcntl(ready_fd,F_SETFL,flags|O_NONBLOCK)<0 ||
+           fcntl(ready_fd,F_SETFD,FD_CLOEXEC)<0) return 2;
     }
     if(!production && !synthetic_pty && !host_pty_test && (!marker || !lab_marker(marker))) {
         fprintf(stderr,"Explicit disposable Scribbler lab attestation required.\n");
@@ -95,6 +114,12 @@ int main(int argc, char **argv)
     struct recovery_policy policy;
     if(!recovery_policy_load(policy_path,&policy)) {
         fprintf(stderr,"Invalid or missing recovery policy; UART not opened.\n");
+        return 2;
+    }
+    if(!readiness_path && !production) readiness_path=getenv("K2_BUS_READINESS_POLICY");
+    uint32_t driver_ready_ms=0,cfs_ready_ms=0;
+    if((production || readiness_path) && !readiness_policy_load(readiness_path,&driver_ready_ms,&cfs_ready_ms)) {
+        fprintf(stderr,"Invalid or missing readiness policy; UART not opened.\n");
         return 2;
     }
     struct bus_logger logger,trace_sink;
@@ -120,11 +145,13 @@ int main(int argc, char **argv)
         return 1;
     }
     bus.recovery=policy;
+    bus.motor_xy_driver_ready_ms=driver_ready_ms;
+    bus.cfs_topology_ready_ms=cfs_ready_ms;
     bus.logger=logging?&logger:NULL;
     bus.trace_logger=trace_ready?&trace_sink:NULL;
     bus.log_requested=log_path!=NULL;bus.trace_requested=trace_requested;
     bus.diagnostic_trace=diagnostics;
-    int result=bus_run(&bus);
+    int result=bus_run(&bus,ready_fd);
     bus_close(&bus);
     bus_logger_close_pair(logging?&logger:NULL,trace_ready?&trace_sink:NULL);
     return result;

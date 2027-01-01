@@ -70,7 +70,7 @@ static void log_event(const char *event,const struct bus *s,uint64_t id,
     uint32_t mask=0;
     for(unsigned i=1;i<RECOVERY_CLASS_COUNT;i++)mask|=(uint32_t)s->recovery.flags[i]<<((i-1)*3);
     int n=snprintf(buf,sizeof(buf),
-        "k2-bus event=%s mono_ns=%llu job=%llu op=%u address=%u tx=%llu rx=%llu fn=%u lifecycle=%u outcome=%d reason=%u epoch=%llu deadline_ns=%llu invalid=%llu unmatched=%llu critical_age_ns=%llu ordinary_age_ns=%llu count=%llu build=%s abi=3 policy_version=1 policy_fnv64=%016llx policy_mask=%06x log_drops=%llu rotation_conflicts=%llu event_conflicts=%llu request_refusals=%llu\n",
+        "k2-bus event=%s mono_ns=%llu job=%llu op=%u address=%u tx=%llu rx=%llu fn=%u lifecycle=%u outcome=%d reason=%u epoch=%llu deadline_ns=%llu invalid=%llu unmatched=%llu critical_age_ns=%llu ordinary_age_ns=%llu count=%llu build=%s abi=4 policy_version=1 policy_fnv64=%016llx policy_mask=%06x log_drops=%llu rotation_conflicts=%llu event_conflicts=%llu request_refusals=%llu\n",
         event,(unsigned long long)now,(unsigned long long)id,
         op,address,(unsigned long long)s->tx_count,
         (unsigned long long)s->rx_count,function,(unsigned)lifecycle,
@@ -87,7 +87,7 @@ static void log_event(const char *event,const struct bus *s,uint64_t id,
     // in the same bounded record and mark the omitted diagnostics.
     if(n>=(int)sizeof(buf)) {
         n=snprintf(buf,sizeof(buf),
-            "k2-bus event=%s mono_ns=%llu epoch=%llu job=%llu address=%u fn=%u outcome=%d reason=%u tx=%llu rx=%llu invalid=%llu unmatched=%llu event_conflicts=%llu request_refusals=%llu build=%s abi=3 summary_truncated=1\n",
+            "k2-bus event=%s mono_ns=%llu epoch=%llu job=%llu address=%u fn=%u outcome=%d reason=%u tx=%llu rx=%llu invalid=%llu unmatched=%llu event_conflicts=%llu request_refusals=%llu build=%s abi=4 summary_truncated=1\n",
             event,(unsigned long long)now,(unsigned long long)s->epoch,
             (unsigned long long)id,address,function,outcome,(unsigned)s->fault_reason,
             (unsigned long long)s->tx_count,(unsigned long long)s->rx_count,
@@ -204,6 +204,19 @@ void trace_completion(const struct bus *s,uint64_t id,enum ipc_status status)
         (unsigned long long)s->epoch,(unsigned long long)l->generation,(unsigned long long)id,
         (unsigned)l->op.address,l->tx.len>=5?(unsigned)l->tx.bytes[4]:0u,(unsigned)status,
         l->written,(unsigned)l->tx_verified);
+    detail_bytes(s,buf,n,sizeof(buf));
+}
+
+void trace_readiness(const struct bus *s,uint64_t id,uint64_t generation,
+                     uint64_t deadline,const char *scope,unsigned address,enum ipc_status status)
+{
+    if(!s->logger && !s->trace_logger)return;
+    char buf[320];
+    int n=snprintf(buf,sizeof(buf),
+        "k2-bus event=readiness_completion mono_ns=%llu epoch=%llu gen=%llu job=%llu scope=%s address=%u status=%u deadline_ns=%llu\n",
+        (unsigned long long)mono_ns(),(unsigned long long)s->epoch,
+        (unsigned long long)generation,(unsigned long long)id,scope,address,
+        (unsigned)status,(unsigned long long)deadline);
     detail_bytes(s,buf,n,sizeof(buf));
 }
 
@@ -443,10 +456,10 @@ static int local_socket(const char *path)
     return fd;
 }
 
-bool bus_init(struct bus *s, const char *tty, const char *socket_path, uint64_t quiet_ns, bool protocol_mode, uint8_t expected_motors, uint8_t expected_belts, bool synthetic_pty, bool model_selected, bool strict_temt)
+bool bus_init(struct bus *s, const char *tty, const char *socket_path, uint64_t quiet_ns, bool protocol_mode, uint8_t expected_motors, uint8_t expected_belts, bool synthetic_pty, bool capabilities_bound, bool strict_temt)
 {
     *s = (struct bus){ .ep = -1, .listener = -1, .uart = -1, .timer = -1, .device_lock=-1,
-                       .watchdog={.ping=-1,.ack=-1,.stop=-1}, .journal={.fd=-1}, .inventory_owner = -1, .uid = geteuid(), .healthy = true, .quiet_ns = quiet_ns, .protocol_mode=protocol_mode, .klipper_owner=-1, .expected_motors=expected_motors, .expected_belts=expected_belts, .synthetic_pty=synthetic_pty, .model_selected=model_selected, .strict_temt=strict_temt };
+                       .watchdog={.ping=-1,.ack=-1,.stop=-1}, .journal={.fd=-1}, .inventory_owner = -1, .uid = geteuid(), .healthy = true, .quiet_ns = quiet_ns, .protocol_mode=protocol_mode, .klipper_owner=-1, .expected_motors=expected_motors, .expected_belts=expected_belts, .synthetic_pty=synthetic_pty, .capabilities_bound=capabilities_bound, .fixture_capabilities=capabilities_bound, .strict_temt=strict_temt };
     for (unsigned i = 0; i < MAX_CLIENTS; i++) s->clients[i].fd = -1;
     if(getrandom(&s->epoch,sizeof(s->epoch),0)!=(ssize_t)sizeof(s->epoch) || !s->epoch) return false;
     if(!trusted_socket_parent(socket_path)) {errno=EACCES;return false;}
@@ -473,7 +486,7 @@ bool bus_init(struct bus *s, const char *tty, const char *socket_path, uint64_t 
         watch(s, s->timer, EPOLLIN, EVENT_TIMER, EPOLL_CTL_ADD);
 }
 
-int bus_run(struct bus *s)
+int bus_run(struct bus *s,int ready_fd)
 {
     struct sigaction act={.sa_handler=signal_stop};
     sigemptyset(&act.sa_mask);
@@ -486,6 +499,15 @@ int bus_run(struct bus *s)
         return 1;
     }
     trace("transport_ready",s);
+    if(ready_fd>=0) {
+        ssize_t n=write(ready_fd,"\n",1);
+        close(ready_fd);
+        if(n!=1) {
+            bus_fault(s,FAULT_INTERNAL);
+            trace("transport_fault",s);
+            return 1;
+        }
+    }
     while(!stopping&&s->healthy) {
         tick(s,mono_ns());
         if(!s->healthy) break;

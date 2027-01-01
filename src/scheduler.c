@@ -61,6 +61,10 @@ static bool context_still_valid(const struct bus *s)
         return false;
     if(w->family==FAMILY_MOTOR && then->motor_generation!=now->motor_generation)
         return false;
+    if(w->safety==SAFETY_DRIVER_READY &&
+       (then->operation_epoch!=now->operation_epoch || then->path_epoch!=now->path_epoch ||
+       ((then->flags^now->flags)&(CTX_MOTOR_STARTUP|CTX_MOTOR_TERMINAL|CTX_MOTOR_READY|CTX_HOMING|
+          CTX_STRAP_RESTORED|CTX_PRINTING|CTX_CFS_PATH|CTX_SHUTDOWN)))) return false;
     if(w->safety==SAFETY_RFID && then->revision!=now->revision)
         return false; // preserve current consumer's fresh notification intent
     if(w->mutation && w->request.token &&
@@ -124,6 +128,70 @@ static void observe_match(struct lease *l,uint64_t observed)
     if(!l->diagnostics.first_match) l->diagnostics.first_match=observed;
 }
 
+static bool continue_readiness(struct bus *s,unsigned i)
+{
+    struct lease *l=&s->lease;
+    struct client *c=&s->clients[i];
+    if(l->work.safety!=SAFETY_DRIVER_READY || l->outcome!=PROBE_OK ||
+       l->cancelled || !owner_live(s)) return false;
+    uint64_t now=mono_ns();
+    enum k2_readiness readiness=k2_work_readiness(&l->work,&l->response);
+    if(readiness==READINESS_READY && now<=l->work.readiness_deadline) {
+        trace_readiness(s,l->id,l->generation,l->work.readiness_deadline,"driver",l->op.address,IPC_OK);
+        return false;
+    }
+    if(now>=l->work.readiness_deadline) {
+        trace_readiness(s,l->id,l->generation,l->work.readiness_deadline,"driver",l->op.address,IPC_NOT_READY);
+        trace_completion(s,l->id,IPC_NOT_READY);
+        simple(s,i,l->id,IPC_NOT_READY);
+        return true;
+    }
+    /* Only a fully verified, closed, explicit not-ready observation may
+     * continue. No malformed, duplicated, unmatched or uncertain reply. */
+    if(readiness!=READINESS_PENDING) return false;
+    struct k2_work w=l->work;
+    w.request.revision=c->context.revision;
+    if(!work_allowed(s,c,&w)) {
+        simple(s,i,l->id,IPC_INVALID);
+        return true;
+    }
+    for(unsigned j=0;j<CRITICAL_SLOTS;j++) {
+        if(c->pending[j].used) continue;
+        c->pending[j]=(struct pending_work){.used=true,.id=l->id,
+            .sequence=++s->work_sequence,.enqueued_ns=now,.expiry_ns=w.readiness_deadline,
+            .work=w,.context=c->context};
+        return true;
+    }
+    simple(s,i,l->id,IPC_DEFERRED);
+    return true;
+}
+
+static bool lifecycle_cutoff(struct bus *s,uint64_t now)
+{
+    if(!s->cfs_active || !s->cfs_deadline || now<s->cfs_deadline) return false;
+    bool verified_terminal=s->cfs.phase==CFS_LIFE_SETTLED;
+    enum cfs_expiry_result result=cfs_lifecycle_expire(&s->cfs);
+    if(result==CFS_EXPIRY_WAIT_CLOSURE)return true;
+    if(result==CFS_EXPIRY_UNCERTAIN) {
+        /* Unverified assigned topology is a global restart fence. Never
+         * replace a dirty wire record with clean on this failure. */
+        if(!journal_store(&s->journal,JOURNAL_GLOBAL,0xff,0,s->quarantine,s->quarantine_count))
+            bus_fault(s,FAULT_INTERNAL);
+        else bus_fault(s,FAULT_CFS_TOPOLOGY_UNCERTAIN);
+        return true;
+    }
+    if(result==CFS_EXPIRY_CLOSED) {
+        /* A late but fully settled topology may prove physical closure;
+         * it cannot publish ready facts after the original deadline. */
+        if(verified_terminal) s->global_transition_pending=false;
+        trace_readiness(s,s->cfs_request_id,s->cfs_owner_generation,s->cfs_deadline,"cfs_topology",0,IPC_NOT_READY);
+        if(!s->cfs.reclaim_mode) s->cfs_verified_mask=0;
+        lifecycle_progress(s);
+    }
+    lifecycle_reply(s);
+    return true;
+}
+
 static void close_lease(struct bus *s)
 {
     unsigned i = s->lease.owner;
@@ -178,6 +246,7 @@ static void close_lease(struct bus *s)
             s->cfs.first_reply.bytes[3]!=0))
             trace_lease_detail(s,true);
         l->state=WIRE_IDLE;
+        if(lifecycle_cutoff(s,mono_ns())) return;
         lifecycle_progress(s);
         if(cfs_lifecycle_terminal(&s->cfs)) lifecycle_reply(s);
         return;
@@ -209,6 +278,10 @@ static void close_lease(struct bus *s)
        l->post_reply_unknown || l->post_reply_unrelated ||
        l->post_reply_unverified_event || s->last_activity+s->quiet_ns>l->deadline))
         l->outcome=PROBE_INVALID;
+    if(l->generic && l->work.safety==SAFETY_DRIVER_READY && l->outcome==PROBE_OK) {
+        for(unsigned k=0;k<OBS_COUNT;k++)
+            if(l->diagnostics.counts[k]) l->outcome=PROBE_INVALID;
+    }
     if (l->generic && (l->outcome!=PROBE_OK || l->cancelled)) {
         trace("lease_problem",s);
         quarantine(s,&l->work);
@@ -290,7 +363,7 @@ static void close_lease(struct bus *s)
                 if (l->outcome == PROBE_CANCELLED) inventory_packet(s,i,IPC_CANCELLED);
                 else finish_job(s,i);
             }
-        } else finish_job(s,i);
+        } else if(!continue_readiness(s,i)) finish_job(s,i);
     } else if (s->inventory_owner==(int)i) {
         s->inventory_owner=-1;
         s->inventory_current=false;
@@ -301,6 +374,12 @@ static void close_lease(struct bus *s)
 static bool revalidate_work(const struct bus *s,const struct client *c,
                             struct k2_work *w,const struct k2_context *then)
 {
+    if(w->safety==SAFETY_DRIVER_READY &&
+       (then->motor_generation!=c->context.motor_generation ||
+        then->operation_epoch!=c->context.operation_epoch || then->path_epoch!=c->context.path_epoch ||
+        ((then->flags^c->context.flags)&(CTX_MOTOR_STARTUP|CTX_MOTOR_TERMINAL|CTX_MOTOR_READY|
+           CTX_HOMING|CTX_STRAP_RESTORED|CTX_PRINTING|CTX_CFS_PATH|CTX_SHUTDOWN))))
+        return false;
     if(work_allowed(s,c,w)) return true;
     // A CFS/topology update must not starve an already submitted, verified
     // motor protection read. Only this independent observation can bind
@@ -393,6 +472,8 @@ static void tx_drain(struct bus *s, uint64_t now)
     l->state=WIRE_RX; l->rx_start=now;
     if(now>s->last_activity) s->last_activity=now;
     l->deadline=now+(uint64_t)l->op.response_ms*NS_MS;
+    if(l->generic && l->work.readiness_deadline && l->deadline>l->work.readiness_deadline)
+        l->deadline=l->work.readiness_deadline;
     trace("tx_closed",s);
     if(r<0) trace("tx_closure_estimated_lab_only",s);
     if(l->generic && l->work.response==RESPONSE_SILENT) {
@@ -709,6 +790,11 @@ static void start_generic(struct bus *s,unsigned owner,uint64_t id,
                           const struct k2_work *work,uint64_t now,uint64_t enqueued)
 {
     struct k2_work w=*work;
+    if(w.readiness_deadline && mono_ns()>=w.readiness_deadline) {
+        trace_readiness(s,id,s->clients[owner].generation,w.readiness_deadline,"driver",w.device.motor.address,IPC_NOT_READY);
+        simple(s,owner,id,IPC_NOT_READY);
+        return;
+    }
     s->lease=(struct lease){.state=WIRE_TX,.owner=owner,
         .generation=s->clients[owner].generation,.id=id,.generic=true,
         .op={.address=w.request.frame.bytes[1],.response_ms=w.request.response_ms,
@@ -775,7 +861,7 @@ static bool admit_work(struct bus *s,uint64_t now,bool critical_only)
 
 static bool admit_lifecycle(struct bus *s,uint64_t now)
 {
-    if(!s->cfs_active || s->session_token) return false;
+    if(!s->cfs_active || s->session_token || lifecycle_cutoff(s,now)) return false;
     struct cfs_lifecycle_context ctx=cfs_context(s);
     struct cfs_lifecycle_task task;
     bool found=false;
@@ -784,7 +870,10 @@ static bool admit_lifecycle(struct bus *s,uint64_t now)
     for(unsigned j=0;j<8;j++) {
         uint64_t sequence=s->cfs.event_sequence;
         if(cfs_lifecycle_next(&s->cfs,&ctx,&task)) {found=true;break;}
-        if(cfs_lifecycle_terminal(&s->cfs)) {lifecycle_reply(s);return false;}
+        if(cfs_lifecycle_terminal(&s->cfs)) {
+            if(!lifecycle_cutoff(s,mono_ns())) lifecycle_reply(s);
+            return false;
+        }
         if(s->cfs.event_sequence==sequence) return false;
     }
     if(!found) {bus_fault(s,FAULT_INTERNAL);return false;}
@@ -802,7 +891,7 @@ static bool admit_lifecycle(struct bus *s,uint64_t now)
                 return false;
             }
     }
-    if(!cfs_lifecycle_admit(&s->cfs,task.id,&ctx)) return false;
+    if(lifecycle_cutoff(s,mono_ns()) || !cfs_lifecycle_admit(&s->cfs,task.id,&ctx)) return false;
     if(task.wire.global_scope) {
         s->cfs_verified_mask=0;
         lifecycle_progress(s);
@@ -993,6 +1082,14 @@ static uint64_t expire_pending(struct bus *s,uint64_t now)
         for(unsigned j=0;j<WORK_SLOTS;j++) {
             struct pending_work *p=&c->pending[j];
             if(!p->used) continue;
+            if(p->work.safety==SAFETY_DRIVER_READY &&
+               !revalidate_work(s,c,&p->work,&p->context)) {
+                enum ipc_status fenced=work_fence_status(s,&p->work);
+                p->used=false;
+                simple(s,i,p->id,fenced==IPC_OK?IPC_INVALID:fenced);
+                if(c->fd<0) break;
+                continue;
+            }
             if((p->work.request.flags&REQ_EVENT_VERIFY) &&
                !revalidate_work(s,c,&p->work,&p->context)) {
                 reject_stale_event(s,i,p,now);
@@ -1001,6 +1098,13 @@ static uint64_t expire_pending(struct bus *s,uint64_t now)
                 continue;
             }
             if(now>=p->expiry_ns) {
+                if(p->work.readiness_deadline) {
+                    trace_readiness(s,p->id,c->generation,p->work.readiness_deadline,"driver",p->work.device.motor.address,IPC_NOT_READY);
+                    p->used=false;
+                    simple(s,i,p->id,IPC_NOT_READY);
+                    if(c->fd<0) break;
+                    continue;
+                }
                 if(p->work.critical) {
                     trace_refusal(s,i,p->id,&p->work,IPC_FAULT,REFUSAL_CRITICAL_QUEUE_DEADLINE,now);
                     bus_fault(s,FAULT_CRITICAL_DEADLINE);return 0;
@@ -1129,6 +1233,8 @@ void tick(struct bus *s,uint64_t now)
         }
     }
     if(!s->healthy) return;
+    (void)lifecycle_cutoff(s,now);
+    if(!s->healthy)return;
     resolve_event_conflicts(s,now);
     if(!s->healthy) return;
     uint64_t busy_deadline=defer_idle_line_busy(s,now);
@@ -1159,6 +1265,8 @@ void tick(struct bus *s,uint64_t now)
         next=s->session_deadline;
     if(s->waiting_session_id && (!next || s->waiting_session_deadline<next))
         next=s->waiting_session_deadline;
+    if(s->cfs_active && s->cfs_deadline>now &&
+       (!next || s->cfs_deadline<next)) next=s->cfs_deadline;
     if(next&&next<=now) next=now+1;
     set_timer(s,next);
 }

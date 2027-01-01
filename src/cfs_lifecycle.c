@@ -78,7 +78,29 @@ bool cfs_lifecycle_terminal(const struct cfs_lifecycle *l)
     return l && (l->phase == CFS_LIFE_SETTLED || l->phase == CFS_LIFE_FAILED ||
                  l->phase == CFS_LIFE_IDENTITY_CHANGED ||
                  l->phase == CFS_LIFE_AUTHORITY_CANCELLED ||
-                 l->phase == CFS_LIFE_LOADER_BLOCKED);
+                 l->phase == CFS_LIFE_LOADER_BLOCKED || l->phase == CFS_LIFE_EXPIRED);
+}
+
+enum cfs_expiry_result cfs_lifecycle_expire(struct cfs_lifecycle *l)
+{
+    if(!l)return CFS_EXPIRY_UNCERTAIN;
+    if(l->admitted)return CFS_EXPIRY_WAIT_CLOSURE;
+    /* A settled result not yet published when the cutoff is reached
+     * must not become late success. Its fully settled topology is known
+     * (including any global re-inventory), unlike mid-transition expiry. */
+    bool settled=l->phase==CFS_LIFE_SETTLED;
+    if(!settled && cfs_lifecycle_terminal(l))return CFS_EXPIRY_ALREADY_TERMINAL;
+    bool uncertain=l->global_started && !settled;
+    for(size_t i=0;i<K2_DEVICE_MAX;++i) {
+        const struct cfs_assign_entry *e=&l->assignment.entries[i];
+        if(!settled && e->valid && !e->verified &&
+           (e->assigned || e->loader_allocated)) uncertain=true;
+    }
+    cfs_lifecycle_cancel(l);
+    if(uncertain)return CFS_EXPIRY_UNCERTAIN;
+    l->phase=CFS_LIFE_EXPIRED;
+    changed(l);
+    return CFS_EXPIRY_CLOSED;
 }
 
 bool cfs_lifecycle_init(struct cfs_lifecycle *l, uint8_t target,

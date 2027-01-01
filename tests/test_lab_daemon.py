@@ -39,7 +39,7 @@ def identity(addr, fn, number):
 
 
 class Fixture:
-    def __init__(self, scenario, mode="--lab-read-only", allow_loss=False, quiet_us=None, model=None, policy=None, log_file=None, broken_stderr=False, diagnostic_trace=None):
+    def __init__(self, scenario, mode="--lab-read-only", allow_loss=False, quiet_us=None, model=None, policy=None, log_file=None, broken_stderr=False, diagnostic_trace=None, readiness_policy=None):
         self.scenario = scenario
         self.allow_loss = allow_loss
         self.directory = tempfile.TemporaryDirectory()
@@ -54,6 +54,7 @@ class Fixture:
         args=[BINARY, mode, self.tty, self.socket]
         args.append("--synthetic-pty")
         if policy is not None: args.extend(["--policy",str(policy)])
+        if readiness_policy is not None: args.extend(["--readiness-policy",str(readiness_policy)])
         if log_file is not None: args.extend(["--log-file",str(log_file)])
         if quiet_us is not None: args.extend(["--quiet-us",str(quiet_us)])
         if model is not None: args.extend(["--emulator-model",model])
@@ -596,7 +597,7 @@ class CompatibilityTests(unittest.TestCase):
         self.assertEqual(self.fixture.requests,[(1,0xa2)])
 
     def test_old_abi_rejected_no_wire(self):
-        for version in (1,2):
+        for version in (1,2,3):
             with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as old:
                 old.settimeout(1);old.connect(self.fixture.socket)
                 request=bytearray(encode(1,77,b"K"));request[2]=version
@@ -1197,6 +1198,43 @@ class MutationContractTests(unittest.TestCase):
                 self.assertEqual(f.requests,[(0x81,0x0e),(0x81,0x11)])
 
 class BeltCapabilityTests(unittest.TestCase):
+    def test_generic_emulator_clean_generation_rebinds_like_normal_mode(self):
+        from client.native_test_abi import _decode
+        with Fixture(lambda *_:self.fail("unexpected wire"),"--emulator-protocol",
+                     allow_loss=True) as f:
+            with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as old:
+                old.settimeout(2);old.connect(f.socket)
+                old.sendall(encode(1,1,b"K\x0f\x03"))
+                packet=_decode(old.recv(2048))
+                self.assertEqual(packet[:3],(128,1,OK))
+                _,gen=struct.unpack_from("<QQ",packet[3])
+                old.sendall(encode(9,2,struct.pack("<QQIQQQQQ",gen,1,65,1,1,1,1,1)))
+                self.assertEqual(_decode(old.recv(2048))[:3],(128,2,OK))
+                old.sendall(encode(12,3,struct.pack("<QQ",gen,1)))
+                self.assertEqual(_decode(old.recv(2048))[:3],(128,3,OK))
+                with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as new:
+                    new.settimeout(2);new.connect(f.socket)
+                    new.sendall(encode(1,1,b"K\x03\x00"))
+                    packet=_decode(new.recv(2048))
+                    self.assertEqual(packet[:3],(128,1,OK))
+                    self.assertEqual(packet[3][-4:],b"\x00\x00\x03\x00")
+                    self.assertNotEqual(struct.unpack_from("<QQ",packet[3])[1],gen)
+                    self.assertFalse(f.requests)
+
+    def test_actual_configured_capability_claim_matches_explicit_fixture(self):
+        from client.native_test_abi import _decode
+        with Fixture(lambda *_:self.fail("unexpected wire"),"--emulator-protocol",
+                     allow_loss=True,model="pro") as f:
+            with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as sock:
+                sock.settimeout(2);sock.connect(f.socket)
+                sock.sendall(encode(1,1,b"K\x0f\x03"))
+                self.assertEqual(_decode(sock.recv(2048))[:3],(128,1,INVALID))
+                sock.sendall(encode(1,2,b"K\x03\x00"))
+                packet=_decode(sock.recv(2048))
+                self.assertEqual(packet[:3],(128,2,OK))
+                self.assertEqual(packet[3][-2:],b"\x03\x00")
+                self.assertFalse(f.requests)
+
     def replay(self,model):
         from client.k2_hardware_bus import decode
         def wire(f,addr,fn):
@@ -1290,6 +1328,197 @@ class CfsMotionUncertaintyTests(unittest.TestCase):
                 fault=_decode(sock.recv(2048))
                 self.assertEqual((fault[0],fault[2],fault[3][-1]),(FAULT_EVENT,FAULT,9))
                 self.assertEqual(sum(code==0x10 for _,code in f.requests),2)
+
+
+class DriverReadinessTests(unittest.TestCase):
+    def replay(self, scenario):
+        from client.native_test_abi import _decode, NOT_READY, TIMEOUT
+        queries=[]
+        with tempfile.TemporaryDirectory() as d:
+            policy=Path(d)/"readiness.conf"
+            policy.write_text("version=1\nmotor_xy_driver_ready_ms=200\ncfs_topology_ready_ms=60000\n")
+            policy.chmod(0o644)
+            def wire(f,addr,fn):
+                if fn==0x0e:
+                    if addr==0x81:f.send(frame(addr,fn,b""))
+                    return
+                self.assertEqual((addr,fn),(0x81,5))
+                queries.append(1)
+                if scenario=="timeout":return
+                if scenario=="malformed":f.send(frame(addr,fn,b"\x00\x02\x01"));return
+                if scenario=="duplicate":
+                    reply=frame(addr,fn,b"\x00\x00\x00")
+                    f.send(reply+reply);return
+                state=b"\x00\x01\x01" if scenario=="early" and len(queries)==2 else b"\x00\x00\x00"
+                f.send(frame(addr,fn,state))
+            with Fixture(wire,"--emulator-protocol",allow_loss=True,model="plus",readiness_policy=policy) as f:
+                with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as sock:
+                    sock.settimeout(2);sock.connect(f.socket)
+                    seq=0
+                    def rpc(kind,payload):
+                        nonlocal seq
+                        seq+=1;sock.sendall(encode(kind,seq,payload))
+                        result=_decode(sock.recv(2048));self.assertEqual(result[1],seq)
+                        return result[2],result[3]
+                    _,data=rpc(1,b"K");_,gen=struct.unpack_from("<QQ",data)
+                    def ctx(rev,flags,epoch=1):
+                        return rpc(9,struct.pack("<QQIQQQQQ",gen,rev,flags,1,1,epoch,epoch,1))
+                    def request(rev,body,flag=0,attempts=1):
+                        return rpc(6,struct.pack("<QQIBBB",0,rev,50 if body[0]==0xff else 100,attempts,flag,0)+bytes(14)+body)
+                    self.assertEqual(ctx(1,1|16|32)[0],OK)
+                    self.assertEqual(request(1,bytes([0x81,4,0,0x0e,2]))[0],OK)
+                    self.assertEqual(ctx(2,1|16|64)[0],OK)
+                    body=bytes([0x81,4,0,5,4])
+                    self.assertEqual(request(2,body,32,2)[0],INVALID)
+                    self.assertEqual(request(2,bytes([0x83,4,0,5,4]),32)[0],INVALID)
+                    started=time.monotonic()
+                    status,data=request(2,body,32)
+                    elapsed=time.monotonic()-started
+                    if scenario=="early":
+                        self.assertEqual(status,OK);self.assertEqual(len(queries),2)
+                        self.assertEqual(data,frame(0x81,5,b"\x00\x01\x01"))
+                        self.assertLess(elapsed,.19)
+                    elif scenario=="pending":
+                        self.assertEqual(status,NOT_READY);self.assertGreater(len(queries),1)
+                        self.assertLess(elapsed,.35)
+                    else:
+                        self.assertEqual(status,TIMEOUT if scenario=="timeout" else AMBIGUOUS)
+                        self.assertEqual(len(queries),1)
+                        self.assertEqual(request(2,body,32)[0],FENCED)
+                        # A new broad wake cannot bypass a fenced motor observation.
+                        self.assertEqual(ctx(3,1|16|32)[0],OK)
+                        self.assertEqual(request(3,bytes([0xff,4,0,0x0e,1]))[0],AMBIGUOUS)
+                        self.assertNotIn((0xff,0x0e),f.requests)
+    def test_readiness_early(self):self.replay("early")
+    def test_readiness_pending_cutoff(self):self.replay("pending")
+    def test_readiness_missing_no_replay(self):self.replay("timeout")
+    def test_readiness_malformed_no_replay(self):self.replay("malformed")
+    def test_readiness_duplicate_no_replay(self):self.replay("duplicate")
+
+
+    def test_same_flags_replaced_operation_cannot_continue(self):
+        from client.native_test_abi import _decode
+        received,release=threading.Event(),threading.Event()
+        def wire(f,addr,fn):
+            if fn==0x0e:f.send(frame(addr,fn,b""));return
+            received.set()
+            self.assertTrue(release.wait(1))
+            f.send(frame(addr,fn,b"\x00\x00\x00"))
+        with Fixture(wire,"--emulator-protocol",allow_loss=True,model="plus") as f:
+            with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as sock:
+                sock.settimeout(2);sock.connect(f.socket)
+                def submit(ident,kind,data):sock.sendall(encode(kind,ident,data))
+                def rpc(ident,kind,data):submit(ident,kind,data);return _decode(sock.recv(2048))
+                _,_,_,data=rpc(1,1,b"K");_,gen=struct.unpack_from("<QQ",data)
+                def ctx(rev,flags,epoch):return struct.pack("<QQIQQQQQ",gen,rev,flags,1,1,epoch,epoch,1)
+                self.assertEqual(rpc(2,9,ctx(1,1|16|32,1))[2],OK)
+                probe=struct.pack("<QQIBBB",0,1,100,1,0,0)+bytes(14)+bytes([0x81,4,0,0x0e,2])
+                self.assertEqual(rpc(3,6,probe)[2],OK)
+                self.assertEqual(rpc(4,9,ctx(2,1|16|64,1))[2],OK)
+                body=struct.pack("<QQIBBB",0,2,300,1,32,0)+bytes(14)+bytes([0x81,4,0,5,4])
+                submit(5,6,body)
+                self.assertTrue(received.wait(1))
+                self.assertEqual(rpc(6,9,ctx(3,1|16|64,2))[2],OK)
+                release.set()
+                self.assertEqual(_decode(sock.recv(2048))[:3],(128,5,AMBIGUOUS))
+                self.assertEqual(f.requests.count((0x81,5)),1)
+
+
+class CfsTopologyCutoffTests(unittest.TestCase):
+    def test_cutoff_before_any_eligible_tx(self):
+        from client.native_test_abi import _decode
+        with tempfile.TemporaryDirectory() as d:
+            policy=Path(d)/"readiness.conf"
+            policy.write_text("version=1\nmotor_xy_driver_ready_ms=1000\ncfs_topology_ready_ms=30\n")
+            policy.chmod(0o644)
+            with Fixture(lambda *_:self.fail("unexpected wire"),"--emulator-protocol",allow_loss=True,model="plus",readiness_policy=policy) as f:
+                with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as sock:
+                    sock.settimeout(2);sock.connect(f.socket)
+                    sock.sendall(encode(1,1,b"K"));_,_,_,data=_decode(sock.recv(2048))
+                    _,gen=struct.unpack_from("<QQ",data)
+                    sock.sendall(encode(9,2,struct.pack("<QQIQQQQQ",gen,1,1,1,1,1,1,1)))
+                    self.assertEqual(_decode(sock.recv(2048))[2],OK)
+                    sock.sendall(encode(7,3,struct.pack("<QQQB",17,1,gen,0)))
+                    self.assertEqual(_decode(sock.recv(2048))[2],OK)
+                    sock.sendall(encode(11,4,struct.pack("<QBBB",1,1,1,0)+bytes(52)))
+                    progress=_decode(sock.recv(2048))
+                    self.assertEqual(progress[:3],(129,4,OK))
+                    terminal=_decode(sock.recv(2048))
+                    self.assertEqual(terminal[:3],(128,4,OK))
+                    self.assertEqual(terminal[3][0],9)
+                    self.assertFalse(f.requests)
+
+
+    def test_admitted_observation_closes_after_cutoff_without_new_work(self):
+        from client.native_test_abi import _decode
+        with tempfile.TemporaryDirectory() as d:
+            policy=Path(d)/"readiness.conf"
+            policy.write_text("version=1\nmotor_xy_driver_ready_ms=1000\ncfs_topology_ready_ms=30\n")
+            policy.chmod(0o644)
+            wire_received,release=threading.Event(),threading.Event()
+            def wire(f,addr,fn):
+                self.assertEqual((addr,fn),(1,0xa2))
+                wire_received.set()
+                self.assertTrue(release.wait(1))
+                f.send(identity(addr,fn,7))
+            with Fixture(wire,"--emulator-protocol",allow_loss=True,model="plus",readiness_policy=policy) as f:
+                with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as sock:
+                    sock.settimeout(2);sock.connect(f.socket)
+                    sock.sendall(encode(1,1,b"K"));_,_,_,data=_decode(sock.recv(2048))
+                    _,gen=struct.unpack_from("<QQ",data)
+                    sock.sendall(encode(9,2,struct.pack("<QQIQQQQQ",gen,1,65,1,1,1,1,1)))
+                    self.assertEqual(_decode(sock.recv(2048))[2],OK)
+                    sock.sendall(encode(11,3,struct.pack("<QBBB",1,1,1,0)+bytes(52)))
+                    self.assertEqual(_decode(sock.recv(2048))[:3],(129,3,OK))
+                    self.assertTrue(wire_received.wait(1))
+                    # Wait past the configured cutoff; no premature terminal.
+                    self.assertFalse(select.select([sock],[],[],.05)[0])
+                    release.set()
+                    terminal=_decode(sock.recv(2048))
+                    self.assertEqual(terminal[:3],(128,3,OK))
+                    self.assertEqual(terminal[3][0],9)
+                    self.assertEqual(terminal[3][17],0)
+                    self.assertEqual(f.requests,[(1,0xa2)])
+
+
+    def test_last_presence_reply_after_cutoff_cannot_publish_ready_map(self):
+        from client.native_test_abi import _decode
+        with tempfile.TemporaryDirectory() as d:
+            policy=Path(d)/"readiness.conf"
+            policy.write_text("version=1\nmotor_xy_driver_ready_ms=1000\ncfs_topology_ready_ms=200\n")
+            policy.chmod(0o644)
+            final_read,release=threading.Event(),threading.Event()
+            def wire(f,addr,fn):
+                self.assertEqual(addr,1)
+                if fn==0xa2:f.send(identity(addr,fn,7))
+                elif fn==0x0d:f.send(frame(addr,fn,b""))
+                elif fn==0x08:
+                    final_read.set()
+                    self.assertTrue(release.wait(1))
+                    f.send(frame(addr,fn,b"\x01"))
+                else:self.fail("new work after cutoff")
+            with Fixture(wire,"--emulator-protocol",allow_loss=True,model="plus",readiness_policy=policy) as f:
+                with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as sock:
+                    sock.settimeout(2);sock.connect(f.socket)
+                    sock.sendall(encode(1,1,b"K"));_,_,_,data=_decode(sock.recv(2048))
+                    _,gen=struct.unpack_from("<QQ",data)
+                    sock.sendall(encode(9,2,struct.pack("<QQIQQQQQ",gen,1,65,1,1,1,1,1)))
+                    self.assertEqual(_decode(sock.recv(2048))[2],OK)
+                    sock.sendall(encode(11,3,struct.pack("<QBBB",1,1,1,0)+bytes(52)))
+                    self.assertEqual(_decode(sock.recv(2048))[:3],(129,3,OK))
+                    self.assertTrue(final_read.wait(1))
+                    time.sleep(.22)  # test injects late final valid reply after policy cutoff
+                    release.set()
+                    last_mask=None
+                    while True:
+                        packet=_decode(sock.recv(2048))
+                        if packet[0]==128:break
+                        last_mask=packet[3][32]
+                    self.assertEqual(packet[:3],(128,3,OK))
+                    self.assertEqual(packet[3][0],9)
+                    self.assertEqual(packet[3][17],0)
+                    self.assertEqual(last_mask,0)
+                    self.assertEqual(f.requests,[(1,0xa2),(1,0x0d),(1,0x08)])
 
 
 class ProtectionEventLeaseTests(unittest.TestCase):

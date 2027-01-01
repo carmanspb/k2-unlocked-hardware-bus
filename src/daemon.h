@@ -105,6 +105,8 @@ struct bus {
     struct watchdog watchdog;
     struct journal journal;
     struct recovery_policy recovery;
+    uint32_t motor_xy_driver_ready_ms,cfs_topology_ready_ms;
+    uint64_t cfs_deadline;
     struct bus_logger *logger, *trace_logger;
     bool log_requested, trace_requested;
     struct client clients[MAX_CLIENTS];
@@ -116,7 +118,7 @@ struct bus {
     uint64_t waiting_session_id, waiting_session_token, waiting_session_generation, waiting_session_revision;
     unsigned waiting_session_owner;
     bool waiting_session_priority;
-    bool session_priority, protocol_mode, synthetic_pty, model_selected, strict_temt;
+    bool session_priority, protocol_mode, synthetic_pty, capabilities_bound, fixture_capabilities, strict_temt;
     uint8_t expected_motors, expected_belts, verified_motors, verified_belts;
     int klipper_owner;
     struct lease lease;
@@ -148,7 +150,7 @@ struct bus {
     uint64_t max_critical_queue_ns,max_ordinary_queue_ns,max_wire_ns,queue_expiries;
 };
 uint64_t mono_ns(void);
-bool bus_init(struct bus *s, const char *tty, const char *socket_path, uint64_t quiet_ns, bool protocol_mode, uint8_t expected_motors, uint8_t expected_belts, bool synthetic_pty, bool model_selected, bool strict_temt);
-int bus_run(struct bus *s);
+bool bus_init(struct bus *s, const char *tty, const char *socket_path, uint64_t quiet_ns, bool protocol_mode, uint8_t expected_motors, uint8_t expected_belts, bool synthetic_pty, bool capabilities_bound, bool strict_temt);
+int bus_run(struct bus *s,int ready_fd);
 void bus_close(struct bus *s);
 #endif

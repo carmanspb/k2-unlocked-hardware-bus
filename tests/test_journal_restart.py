@@ -105,6 +105,45 @@ class JournalRestartTests(unittest.TestCase):
                     proc.terminate(); proc.wait(timeout=2)
                 os.close(master); os.close(slave)
 
+    def test_cfs_cutoff_does_not_clear_unrelated_active_read_journal(self):
+        from client.native_test_abi import _decode
+        with tempfile.TemporaryDirectory() as tmp:
+            path=str(Path(tmp)/"bus.sock")
+            policy=Path(tmp)/"readiness.conf"
+            policy.write_text("version=1\nmotor_xy_driver_ready_ms=1000\ncfs_topology_ready_ms=30\n")
+            policy.chmod(0o644)
+            master,slave=pty.openpty()
+            tty=os.ttyname(slave)
+            proc=subprocess.Popen([BINARY,"--emulator-protocol",tty,path,
+                                    "--emulator-model","plus","--synthetic-pty",
+                                    "--readiness-policy",str(policy)],stderr=subprocess.DEVNULL)
+            try:
+                with self.connect(proc,path) as sock:
+                    gen=self.context(sock,(1<<0)|(1<<6))
+                    sock.sendall(encode(7,3,struct.pack("<QQQB",17,1,gen,0)))
+                    self.assertEqual(decode(sock.recv(2048))[:2],(3,OK))
+                    body=bytes([1,3,0,0xa2])
+                    sock.sendall(encode(6,4,struct.pack("<QQIBBB",17,1,500,1,0,0)+bytes(14)+body))
+                    self.assertEqual(self.get_wire(master)[1:5],body)
+                    sock.sendall(encode(11,5,struct.pack("<QBBB",1,1,1,0)+bytes(52)))
+                    self.assertEqual(_decode(sock.recv(2048))[:3],(129,5,OK))
+                    expired=_decode(sock.recv(2048))
+                    self.assertEqual(expired[:3],(128,5,OK))
+                    self.assertEqual(expired[3][0],9)
+                    # The unrelated read is still in flight. Crash before
+                    # its normal closure, then preserve its ambiguity fence.
+                    self.kill_reset_pty(proc,slave)
+                proc=self.launch(tty,path)
+                with self.connect(proc,path) as sock:
+                    self.context(sock)
+                    self.request(sock,3,1)
+                    self.assertEqual(decode(sock.recv(2048))[:2],(3,FENCED))
+                    self.assertFalse(select.select([master],[],[],.03)[0])
+            finally:
+                if proc.poll() is None:
+                    proc.terminate();proc.wait(timeout=2)
+                os.close(master);os.close(slave)
+
     def test_dirty_global_cannot_switch_to_read_only_alternate_endpoint(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=str(Path(tmp)/"bus.sock")
