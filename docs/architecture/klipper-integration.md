@@ -1,21 +1,80 @@
-# Klipper integration and diagnostics
+# Klipper integration
 
-The Klipper client uses version-2 local Unix sequence-packet IPC instead of opening the peripheral UART. The daemon checks peer credentials and authenticates the Klipper owner. Request IDs, client generations, context revisions, and session tokens bind authority and responses to their originating work. The protocol represents typed requests, responses, lifecycle events, health and faults; it is not a general-purpose raw serial forwarding interface.
+This reference describes the local application programming interface used by the thin Klipper client. The interface coordinates existing application calls with the native daemon. It does not expose a general-purpose UART tunnel or duplicate Klipper printer-state policy.
 
-## Call flow
+## IPC transport and identity
 
-1. Klipper submits a typed operation with its current session and context.
-2. The daemon validates identity, authority, generation, operation scope, and queue admission.
-3. The scheduler obtains a wire lease and executes the operation.
-4. The daemon verifies the reply and closure or reports a typed failure.
-5. Klipper applies its own readiness, motion protection, and printer-state policy.
+`src/ipc.h` defines the version-2 packet contract, bounded packet size and message/result types. The daemon uses an AF_UNIX sequence-packet socket so one local message has a defined boundary. It checks peer credentials and maintains one authenticated Klipper control owner.
 
-`client/k2_hardware_bus_client.py` owns request and response coordination; `client/k2_hardware_bus_codec.py` contains compatibility frame helpers, `client/k2_hardware_bus_context.py` models current authority, and `client/k2_hardware_bus_cfs.py` adapts CFS behavior. The `client/serial_485.py` alias keeps compatible imports without retaining an in-process physical UART owner.
+Each client has a current generation. The daemon epoch, request ID, context revision, and session token tie requests, progress, completion, and fault notifications to the originating scope. A different connection cannot inherit the earlier owner's token or stale completion. The client validates response and generation evidence before delivering it to the application.
 
-## Faults and diagnostics
+## Message contract
 
-Request completion reports statuses such as OK, BUSY, DEFERRED, TIMEOUT, AMBIGUOUS, READ_FENCED, CANCELLED, or FAULT. A daemon fault event reports transport or ownership failure separately. Klipper uses the typed result when applying its existing protection policy. Optional device readiness and transport health remain distinct. Loss of the authenticated owner or invalidated generation revokes applicable authority.
+The following lists the abstract messages rather than a vendor wire format. The native codec in `src/ipc.c` and the Python client implement the packet validation.
 
-The logger records bounded diagnostic events through an independent writer rather than blocking the transport reactor on persistent output. Its persistent sink uses the Klipper log directory, rotates by local date, and keeps five dated backups with a bounded daily file size. The health response distinguishes requested, active, and degraded logging and reports dropped records and rotation conflicts. Sink degradation does not delay protocol work. The watchdog checks reactor liveness independently.
+| Message | Direction and purpose |
+| --- | --- |
+| `HELLO` | Client establishes recognized role and current daemon/client identity. |
+| `PING` | Client checks transport liveness through the control channel. |
+| `CONTEXT` | Authenticated owner publishes a current revision and generation-scoped Klipper facts. |
+| `REQUEST` | Client submits a typed operation with its response budget and required context/session. |
+| `SESSION_BEGIN`, `SESSION_END` | Client requests or releases bounded exclusive multi-operation authority. |
+| `CFS_INIT` | Client requests the authorized initial or retained lifecycle according to current context. |
+| `CFS_RECLAIM` | Client requests scoped reclaim of daemon-retained identities. |
+| `CANCEL` | Client withdraws a request; a transmitted lease still needs closure. |
+| `HEALTH` | Client reads daemon health, ownership, and bounded diagnostic counters. |
+| `INVENTORY`, `QUERY_STATE` | Laboratory observation operations. |
+| `QUIESCE` | Authenticated owner requests orderly handoff under safe conditions. |
+| `COMPLETE` | Daemon returns the typed terminal result for a request ID. |
+| `CFS_PROGRESS` | Daemon publishes contiguous lifecycle progress and applicable generation-scoped observations. |
+| `FAULT_EVENT` | Daemon reports latched transport or ownership failure independently of ordinary request completion. |
 
-Diagnostics record operation scope, timing, and failure state; public reports should omit real peripheral identities, raw captures, and private device information.
+The result set includes OK, BUSY, INVALID, TIMEOUT, AMBIGUOUS, CANCELLED, FAULT, BLOCKED_LOADER, DEFERRED, and READ_FENCED. These are not interchangeable: for example, DEFERRED means the request has not transmitted, while AMBIGUOUS may describe a completed but unverified wire outcome.
+
+## Client implementation
+
+`client/k2_hardware_bus_client.py` implements the nonblocking local connection and Klippy reactor integration. It preserves existing application call semantics where compatible, without retaining a second physical UART worker.
+
+| Client entry or internal path | Purpose |
+| --- | --- |
+| `_handle_connect()`, `_start_hello()`, `_hello_completed()` | Establish current channel identity and fail incompatible or unverified connection setup. |
+| `_queue()`, `_write_ready()`, `_read_ready()` | Bounded nonblocking message submission, socket readiness, and correlated completion. |
+| `_rpc()`, `_submit_wire()`, `_do_wire()` | Convert existing operation calls to authorized typed requests, including context/session and deadline. |
+| `cmd_send_data_with_response()`, `send_periodic_protection()`, `try_send_data_with_response()` | Compatibility entry points for the existing application behavior and critical/optional observation intent. |
+| `request_session()`, `priority_requests()` | Request a related operation scope or priority where the native contract permits it. |
+| `authority_transition()`, `authority_commit()`, `authority_observed()` | Keep application context synchronized with transitions, commit and observation evidence. |
+| `cfs_startup()`, `_deliver_cfs_progress()`, `_validate_cfs_terminal()` | Connect CFS lifecycle with application facts and reject stale progress or invalid generation transitions. |
+| `_deliver_fault()`, `_transport_failure()`, `_disconnect()` | Deliver typed failure, revoke affected readiness and handle connection loss without replay. |
+| `_quiesce_if_safe()`, `_handle_firmware_restart()` | Coordinate eligible orderly handoff and restart behavior. |
+
+`client/k2_hardware_bus_context.py` derives authoritative context facts from actual Klipper state and operation transitions. The CFS adaptation in `client/k2_hardware_bus_cfs.py` interprets lifecycle facts, while `client/k2_hardware_bus_codec.py` supplies compatibility helpers. `client/serial_485.py` retains compatible imports without opening the UART.
+
+## Application call sequence
+
+```mermaid
+sequenceDiagram
+    participant K as Klipper operation
+    participant C as Thin client / reactor
+    participant D as Daemon control
+    participant S as Scheduler / adapter
+    K->>C: Operation + current intent
+    C->>D: CONTEXT (where revision changed)
+    D-->>C: Context completion
+    C->>D: REQUEST (scope, token, generation)
+    D->>S: Validate and enqueue typed work
+    S->>S: Legal admission, original TX, match, close
+    S-->>D: Typed outcome
+    D-->>C: COMPLETE (correlated request)
+    C-->>K: Observation or typed failure
+    Note over K,C: Klipper retains printer-state and protection decisions
+```
+
+CFS progress can arrive before the terminal completion. The client validates contiguous progress and accepted inventory generation transitions; invalidated topology must be represented before replacement verified facts. A stalled connection or corrupt progress cannot make stale identity ready.
+
+Cancellation and timeout at the caller are not wire-closure acknowledgments. The daemon retains active transaction ownership. The client does not retry an ambiguous mutation or infer remote reset from a local epoch change. A new connection validates fresh authority before accepting work.
+
+## Safety boundary
+
+Klipper decides whether a motor protection observation is acceptable, whether a print continues, how a filament workflow proceeds, and what motion is permitted. Hardware Bus enforces transport ownership, context eligibility, response validation, and typed failure delivery. It cannot replace MCU-level protection or make optional metadata readiness a motor-safety condition.
+
+See [Device contracts and policy](device-contracts.md) for adapter authorization and [Observability](observability.md) for fault and health interpretation.
