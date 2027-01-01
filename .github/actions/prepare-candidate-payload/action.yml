@@ -1,0 +1,22 @@
+name: Build Hardware Bus component payload
+description: Compile only the native Hardware Bus executable and license
+inputs:
+  version:
+    description: Selected release tag
+    required: true
+  package-version:
+    description: Numeric package version separate from release tag
+    default: ''
+runs:
+  using: composite
+  steps:
+  - name: Install native build tools
+    run: sudo apt-get update && sudo apt-get install -y build-essential gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+    shell: bash
+  - name: Build and validate the release payload
+    run: |
+      make check
+      make check-faults
+      export K2_BUS_BUILD_ID="$(git rev-parse HEAD)"
+      packaging/build-runtime-payload.sh
+    shell: bash

@@ -18,3 +18,27 @@ jobs:
           persist-credentials: false
       - name: Validate repository documentation and configuration
         run: python3 .github/scripts/check-repository.py
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install ARM toolchain
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+      - name: Verify host behavior and sanitizers
+        run: |
+          make check
+          make check-faults
+          make sanitize
+      - name: Build independent ARM payload
+        run: |
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          export K2_BUS_BUILD_ID="$(git rev-parse HEAD)"
+          packaging/build-runtime-payload.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: k2-unlocked-hardware-bus-linux-armv7
+          path: release-assets/k2-unlocked-hardware-bus.tar.gz
+          if-no-files-found: error

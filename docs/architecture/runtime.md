@@ -108,4 +108,4 @@ Use the following files to follow a change across the native and Python sides:
 | `client/k2_hardware_bus_codec.py`, `client/k2_hardware_bus_cfs.py` | Compatibility codec and CFS application adaptation. |
 | `client/serial_485.py`, `client/k2_hardware_bus.py` | Compatible import and Klipper entry points. |
 
-The files are the development implementation paths, not links to published code. See [Peripheral lifecycle](lifecycle.md) for coordination and [Scheduling and recovery](scheduling-and-recovery.md) for the lease contract.
+The files are implementation paths in the native source or the companion Klipper repository. See [Peripheral lifecycle](lifecycle.md) for coordination and [Scheduling and recovery](scheduling-and-recovery.md) for the lease contract.
