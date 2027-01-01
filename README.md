@@ -14,30 +14,13 @@
 
 Hardware Bus is a native C service designed to manage shared peripheral communication for [K2 Unlocked](https://github.com/carmanspb/k2-unlocked) printers. It keeps the peripheral transport separate from Klipper's motion control and standard MCU communication.
 
-This repository contains the native transport and its host tests. The runtime
-package installs only the executable and license. K2 Unlocked Platform Services
-owns startup and deployed policy; Klipper owns the client. Printer installation
-is provided by the integrated K2 Unlocked package release, not this source tree.
-
-## Build and test
-
-On Linux install GNU Make, a C11 compiler, Python 3 and, for ARMv7,
-`arm-linux-gnueabihf-gcc`.
-
-```sh
-make check
-make check-faults
-make sanitize
-make arm
-```
-
-Host tests use synthetic local PTYs and explicit fault injection, not a
-physical printer. Hardware and timing qualification are separate.
+This repository contains the native transport and its host tests.
+[K2 Unlocked Platform Services](https://github.com/carmanspb/k2-unlocked-platform-services)
+owns service lifecycle and deployed policy; Klipper owns the client.
 
 ## Developer reference
 
 - [Architecture](docs/README.md)
-- [Service integration](docs/service.md)
 - [Local IPC contract](docs/ipc.md)
 - [Contributing](CONTRIBUTING.md)
 

@@ -58,9 +58,9 @@ A new device adapter must describe its actual operations and evidence. Unknown o
 
 ## Versioned recovery configuration
 
-`config/recovery-v1.conf` has a required `version=1` and one entry per supported recovery class. `src/recovery_policy.c` parses the schema, checks valid flags and class limits, and records a fingerprint. Configuration is explicitly supplied to the daemon; the policy controls tolerances within the original lease, not safety or transmission ownership.
+The test policy example `config/recovery-v1.conf` has a required `version=1` and one entry per supported recovery class. `src/recovery_policy.c` parses the schema, checks valid flags and class limits, and records a fingerprint. Configuration is explicitly supplied to the daemon; the policy controls tolerances within the original lease, not safety or transmission ownership.
 
-The development policy uses these combinations:
+The test policy example uses these combinations:
 
 | Recovery class | Applicable flags |
 | --- | --- |

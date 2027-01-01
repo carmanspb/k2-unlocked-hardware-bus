@@ -65,7 +65,7 @@ The K2 client and daemon share typed operation semantics, context generations, a
 
 ## Process entry and reactor
 
-`src/main.c` validates arguments and loads the recovery policy before opening the transport. The development implementation exposes laboratory-only modes; the emulator protocol mode and synthetic PTY test path are explicitly limited to their respective test environments. No production activation follows from those modes.
+`src/main.c` validates arguments and loads the recovery policy before opening the transport. Normal mode requires an explicitly selected supported model, UART, private socket, and valid recovery policy. Unsupported models and invalid policies fail before normal traffic. Normal mode requires actual transmitter-empty evidence. The emulator protocol mode and synthetic PTY test path are explicitly limited to their respective test environments. No production activation follows from those modes.
 
 `bus_init()` in `src/daemon.c` establishes exclusive ownership, the journal, UART, listener, monotonic timer, parser, and reactor descriptors. On failed initialization, the daemon closes acquired resources instead of granting readiness. `bus_run()` uses an epoll loop to receive local client events, UART input/output events, timer expiry, and watchdog requests; `bus_close()` releases the resources and journal.
 
