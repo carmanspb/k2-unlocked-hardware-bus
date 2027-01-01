@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Native release payload only. Platform Services owns all runtime policy,
-# OpenRC definitions, device/model selection and persistent log directory.
+# Native release payload only. Platform Services owns deployed policy,
+# service definition and log location. Klipper declares configured bus capabilities.
 set -eu
 : "${SOURCE_DATE_EPOCH:?Set the reviewed source timestamp}"
 : "${K2_BUS_BUILD_ID:?Set the reviewed source identity}"
