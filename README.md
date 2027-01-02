@@ -26,4 +26,4 @@ owns service lifecycle and deployed policy; Klipper owns the client.
 
 ## Affiliation
 
-K2 Unlocked is an independent open-source project.
+K2 Unlocked is an independent open-source project for Creality K2 printers. Creality has no affiliation with K2 Unlocked and does not endorse it. K2 Unlocked does not bundle proprietary Creality code, scripts, or binaries. The printer's controllers and MCUs continue to run the Creality firmware already installed on them.
