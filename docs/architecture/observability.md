@@ -26,13 +26,13 @@ The configured persistent sink stores newline-delimited text records beginning w
 
 Default summary records include `transport_ready`, `lease_problem`, `transport_fault`, and `stopped`. Repeated `pre_tx_deferred`, `read_fenced`, `read_recovered_in_owned_lease`, `read_recovered_complete_trailing_crc`, and `read_chatter_closed_before_original_deadline` are sampled at occurrence counts 1, 2, 4, 8, and successive powers of two. Full counters remain available through HEALTH.
 
-The explicitly enabled laboratory diagnostic trace adds events such as `lease_admit`, `tx_end_queued`, `tx_closed`, `wire_closing`, `lease_close`, and lifecycle completion details. These are not guaranteed in default persistent summaries. Neither stream includes arbitrary raw frame payloads or physical device identities.
+The optional diagnostic trace adds events such as `lease_admit`, `tx_end_queued`, `tx_closed`, `wire_closing`, `lease_close`, and lifecycle completion details. These are not guaranteed in default persistent summaries. Neither stream includes arbitrary raw frame payloads or physical device identities.
 
 Correlate a record using daemon epoch, job, event type, operation scope, and monotonic time, then compare the build and policy identity. For pre-TX `pre_tx_deferred` and `read_fenced` records, `trace_request()` supplies the proposed job/address/fn. The deadline, operation, and lifecycle fields are zero, not inherited from a previous lease. The IPC fault itself additionally carries client generation and session scope. The ordinary summary record does not carry every request’s generation, session token, complete context revisions, exact per-request queue duration, or every frame. For an admitted failed or uncertain lease, use the following dedicated detail record when retained.
 
 ## Admitted-lease failure detail
 
-The development diagnostic implementation adds `event=lease_detail`, a bounded best-effort record for a failed, cancelled, or uncertain admitted lease. The reactor keeps a fixed set of counters and timestamps in `struct lease_diagnostics`. `observe_lease()` in `src/internal.h` updates them; `trace_lease_detail()` in `src/daemon.c` emits no more than one record for the lease at its problem/terminal boundary. These observations do not change admission, response matching, or recovery predicates.
+The daemon emits `event=lease_detail`, a bounded best-effort record for a failed, cancelled, or uncertain admitted lease. The reactor keeps a fixed set of counters and timestamps in `struct lease_diagnostics`. `observe_lease()` in `src/internal.h` updates them; `trace_lease_detail()` in `src/daemon.c` emits no more than one record for the lease at its problem/terminal boundary. These observations do not change admission, response matching, or recovery predicates.
 
 | Fields | Representation and meaning |
 | --- | --- |
@@ -64,7 +64,7 @@ The detail record follows the same bounded nonblocking writer as ordinary summar
 
 The summary and retained lease detail provide actionable fault categorization: identify affected work, distinguish parser corruption, late or duplicate responses, conflicting events, authorization/identity failures, and unclosed transport. They record whether TX closure was verified and the relevant observation timing, without capturing a raw waveform or arbitrary payload.
 
-It is not a complete incident replay. The ordinary cumulative counters and collapsed `PROBE_INVALID` outcome alone cannot distinguish CRC corruption from a late or duplicate reply or stale scope. The bounded lease detail adds these categories when emitted, but overlapping counters and reactor batch timestamps cannot establish exact event order or causality. For example, during a storm, increasing invalid or unmatched counters plus an unclosed-wire reason can establish the observed closure failure, but cannot establish the electrical source, exact sequence of every frame, whether an unexpected device reset caused the traffic, or when a moving mechanism stopped. Missing sampled, dropped, or saturated events do not prove absence. The diagnostic change is development instrumentation; it does not establish additional physical qualification or modify the underlying protection decision. Use a scoped diagnostic test and independent physical evidence if those distinctions matter; see [Bus-storm diagnosis](failure-handling.md#diagnosis-a-bus-storm).
+It is not a complete incident replay. The ordinary cumulative counters and collapsed `PROBE_INVALID` outcome alone cannot distinguish CRC corruption from a late or duplicate reply or stale scope. The bounded lease detail adds these categories when emitted, but overlapping counters and reactor batch timestamps cannot establish exact event order or causality. For example, during a storm, increasing invalid or unmatched counters plus an unclosed-wire reason can establish the observed closure failure, but cannot establish the electrical source, exact sequence of every frame, whether an unexpected device reset caused the traffic, or when a moving mechanism stopped. Missing sampled, dropped, or saturated events do not prove absence. Diagnostic records do not modify the underlying protection decision; see [Bus-storm diagnosis](failure-handling.md#diagnosis-a-bus-storm).
 
 ## Health and measurements
 
@@ -96,10 +96,6 @@ The persistent diagnostic file path comes from the external service supervisor. 
 
 `src/watchdog.c` runs an independent liveness worker. The reactor answers its ping on the event loop; a stalled reactor cannot declare itself healthy indefinitely.
 
-## Evidence boundaries
-
-The development source distinguishes host synthetic devices from modeled emulator execution and actual physical hardware. A synthetic PTY test does not establish transmitter-empty timing on a real controller. An emulator with genuine peripheral applications can exercise the modeled protocol but cannot establish electrical collisions, real final motion, or the physical motor-critical latency envelope.
-
-Do not infer active-print safety merely from bounded queues, matching simulated replies, or a healthy watchdog. Physical response and closure evidence, motor-critical deadlines, stop behavior, and acquisition/handoff on the intended hardware are distinct qualification questions. The development implementation is not a released production transport.
+## Diagnostic reports
 
 Diagnostic reports should identify the applicable operation class, context and generation transitions, queue and closure outcomes, and fault type. Do not include raw wire captures, actual peripheral identifiers, or private machine data in public issues.

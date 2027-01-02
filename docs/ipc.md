@@ -1,6 +1,6 @@
 # Local Hardware Bus IPC v3
 
-The daemon exclusively owns one UART. Klippy and the diagnostic client use a local Linux `AF_UNIX SOCK_SEQPACKET` endpoint with a private directory and same-effective-UID peer verification. The current protocol does not yet implement the final multi-principal RFID service ACL. It has no network listener.
+The daemon exclusively owns one UART. Klippy and the diagnostic client use a local Linux `AF_UNIX SOCK_SEQPACKET` endpoint with a private directory and same-effective-UID peer verification. The authenticated Klipper principal owns peripheral operations; diagnostic access is read-only. It has no network listener.
 
 All integers are unsigned little-endian. A packet is at most 2048 bytes. The 16-byte header is `<2sBBBBHQ>`: magic "K2", version 4, kind, status, reserved zero, payload size, nonzero monotonic request ID. Unknown versions, invalid size, repeated IDs, and malformed packets are rejected. A completion uses kind 128 and the original request ID; status 0 means OK, 1 BUSY, 2 INVALID, 3 TIMEOUT, 4 AMBIGUOUS, 5 CANCELLED, 6 FAULT, 7 BLOCKED_LOADER (requires idle recovery), 8 DEFERRED, 9 READ_FENCED, 10 LEASE_CONFLICT (event protection verification not transmitted). Status 11 NOT_READY is a readiness cutoff, not an admitted timeout. ABI 1–3 peers are refused at HELLO; no mixed-version operation or fallback. Never interpret an uncertain mutation as a retryable timeout.
 
@@ -31,7 +31,7 @@ Kind 129 CFS_PROGRESS is unsolicited but tied to the active CFS_INIT or CFS_RECL
 
 The service socket rejects a second Klipper principal. An acknowledged quiesce permits a clean disconnect, with new client generation and fresh physical observations required on reconnect. Unexpected principal loss is a transport fault, not an implicit quiesce. A transient blocked control send enters a bounded FIFO; sustained backlog or expired control delivery faults rather than blocking the reactor; the Klipper client invalidates readiness and uses its existing fault paths.
 
-## Qualification boundary
+## Capability registration and identity
 
 Normal mode verifies real UART transmit closure and starts without a model
 selection. The authenticated Klipper principal declares configured lanes in
@@ -45,8 +45,7 @@ revokes capability and verified state before another principal can register.
 Explicit isolated fixtures may constrain a declared mask; the one-byte legacy
 test HELLO is not admitted in normal mode. Native lifecycle is the exclusive
 topology assignment owner. Reclaim cannot adopt a different UID or assign
-a new identity during a retained job. Emulator-only tests do not establish
-physical motor timing or independent remote feeder stop behavior.
+a new identity during a retained job.
 
 For HEALTH, an optional request byte 1 selects an extended diagnostic
 response (14 u64 values): the original ten fields followed by maximum
@@ -97,8 +96,7 @@ quarantines the affected device and produces reason 9, which invalidates
 Klipper transport/path readiness and invokes existing protective shutdown.
 An explicit device-declared error and a standby read timeout remain their
 original typed results. The shutdown does not prove that remote feeder
-motion has physically stopped; an independent verified stop path is a
-separate physical qualification concern.
+motion has physically stopped.
 
 ## Driver readiness and topology cutoffs
 

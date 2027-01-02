@@ -1,8 +1,8 @@
 # Hardware Bus architecture
 
-These pages are an implementation guide for developers maintaining the native Hardware Bus daemon and Klipper client. They describe the development implementation and its contracts. The native source is included here; the Klipper client and service launcher are maintained in their owning K2 Unlocked repositories.
+These pages are an implementation guide for developers maintaining the native Hardware Bus daemon and Klipper client. They describe the implementation and its contracts. The native source is included here; the Klipper client and service launcher are maintained in their owning K2 Unlocked repositories.
 
-The defining boundary is ownership: one daemon coordinates peripheral traffic, while Klipper owns printer motion and protection. This design document is not a claim of printer compatibility or a printer installation guide.
+The defining boundary is ownership: one daemon coordinates peripheral traffic, while Klipper owns printer motion and protection.
 
 | Section | What you'll find |
 | --- | --- |

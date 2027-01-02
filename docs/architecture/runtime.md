@@ -71,7 +71,7 @@ capabilities from a board. An optional inherited readiness descriptor receives
 one nonblocking newline after transport and watchdog initialization, independently
 of the first client. The authenticated client supplies its actual configured
 address masks during HELLO; those masks and fresh wire verification constrain
-later device operations. The emulator protocol mode and synthetic PTY test path are explicitly limited to their respective test environments. No production activation follows from those modes.
+later device operations. The emulator protocol mode and synthetic PTY test path are explicitly limited to their respective test environments.
 
 `bus_init()` in `src/daemon.c` establishes exclusive ownership, the journal, UART, listener, monotonic timer, parser, and reactor descriptors. On failed initialization, the daemon closes acquired resources instead of granting readiness. `bus_run()` uses an epoll loop to receive local client events, UART input/output events, timer expiry, and watchdog requests; `bus_close()` releases the resources and journal.
 
@@ -110,8 +110,9 @@ Use the following files to follow a change across the native and Python sides:
 | `src/recovery_policy.c`, `config/recovery-v1.conf` | Versioned policy parsing and allowed recovery classes. |
 | `src/journal.c` | Bounded same-boot persistent ownership and quarantine record. |
 | `src/logger.c`, `src/watchdog.c` | Diagnostic sink and independent liveness. |
-| `client/k2_hardware_bus_client.py`, `client/k2_hardware_bus_context.py` | Klipper reactor integration, requests, context, sessions, faults. |
-| `client/k2_hardware_bus_codec.py`, `client/k2_hardware_bus_cfs.py` | Compatibility codec and CFS application adaptation. |
-| `client/serial_485.py`, `client/k2_hardware_bus.py` | Compatible import and Klipper entry points. |
+| Klipper: `klippy/extras/k2_hardware_bus_client.py`, `klippy/extras/k2_hardware_bus_context.py` | Klipper reactor integration, requests, context, sessions, faults. |
+| Klipper: `klippy/extras/k2_hardware_bus_codec.py`, `klippy/extras/k2_hardware_bus_cfs.py` | Compatibility codec and CFS application adaptation. |
+| Klipper: `klippy/extras/serial_485.py` | Compatible import and Klipper entry point. |
+| `client/k2_hardware_bus.py` | Diagnostic client. |
 
 The files are implementation paths in the native source or the companion Klipper repository. See [Peripheral lifecycle](lifecycle.md) for coordination and [Scheduling and recovery](scheduling-and-recovery.md) for the lease contract.

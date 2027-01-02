@@ -33,7 +33,9 @@ The result set includes OK, BUSY, INVALID, TIMEOUT, AMBIGUOUS, CANCELLED, FAULT,
 
 ## Client implementation
 
-`client/k2_hardware_bus_client.py` implements the nonblocking local connection and Klippy reactor integration. It preserves existing application call semantics where compatible, without retaining a second physical UART worker.
+The following source paths refer to the K2 Unlocked Klipper repository.
+
+`klippy/extras/k2_hardware_bus_client.py` implements the nonblocking local connection and Klippy reactor integration. It preserves existing application call semantics where compatible, without retaining a second physical UART worker.
 
 | Client entry or internal path | Purpose |
 | --- | --- |
@@ -47,7 +49,7 @@ The result set includes OK, BUSY, INVALID, TIMEOUT, AMBIGUOUS, CANCELLED, FAULT,
 | `_deliver_fault()`, `_transport_failure()`, `_disconnect()` | Deliver typed failure, revoke affected readiness and handle connection loss without replay. |
 | `_quiesce_if_safe()`, `_handle_firmware_restart()` | Coordinate eligible orderly handoff and restart behavior. |
 
-`client/k2_hardware_bus_context.py` derives authoritative context facts from actual Klipper state and operation transitions. The CFS adaptation in `client/k2_hardware_bus_cfs.py` interprets lifecycle facts, while `client/k2_hardware_bus_codec.py` supplies compatibility helpers. `client/serial_485.py` retains compatible imports without opening the UART.
+`klippy/extras/k2_hardware_bus_context.py` derives authoritative context facts from actual Klipper state and operation transitions. The CFS adaptation in `klippy/extras/k2_hardware_bus_cfs.py` interprets lifecycle facts, while `klippy/extras/k2_hardware_bus_codec.py` supplies compatibility helpers. `klippy/extras/serial_485.py` retains compatible imports without opening the UART.
 
 ## Application call sequence
 

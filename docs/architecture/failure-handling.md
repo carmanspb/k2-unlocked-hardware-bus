@@ -1,6 +1,6 @@
 # Failure and error handling
 
-This reference is for developers tracing a Hardware Bus failure from its original request to the application decision. It describes the development implementation's error contract, not physical stop timing or authorization for active-print use.
+This reference is for developers tracing a Hardware Bus failure from its original request to the application decision.
 
 ## Responsibility and detection
 
@@ -96,7 +96,7 @@ See [Scheduling and recovery](scheduling-and-recovery.md) for the lease state ma
 
 ## Daemon fault types and deadlines
 
-The development implementation separates queue, original response, transmitter drain, session, output, and closure deadlines. Its provisional laboratory liveness ceiling is not a physical motor-safety latency budget.
+The scheduler separates queue, original response, transmitter drain, session, output, and closure deadlines. A queue or session liveness deadline is distinct from a motor protection observation.
 
 | Native fault | Meaning |
 | --- | --- |
@@ -114,18 +114,18 @@ The development implementation separates queue, original response, transmitter d
 
 The client distinguishes DEFERRED, AMBIGUOUS, READ_FENCED, and TIMEOUT in `_do_wire()`. Klipper applies the resulting application policy:
 
-| Application condition | Development behavior |
+| Application condition | Application response |
 | --- | --- |
 | Optional side metadata unavailable | Return the scoped observation as unavailable; do not imply core protection failure or trust stale metadata. |
 | Non-required CFS unit or metadata unavailable | Invalidate affected facts, keep unrelated verified devices distinct, and retain required identity boundaries. |
 | Required CFS path state unavailable during a print | Preserve known path identity, account for observation freshness/fences, and use the existing application protective pause and resume block. A pre-TX deferral is not a missed device reply, but a required active path still has a freshness bound. |
-| CFS path mutation uncertain or global bus fault | Emit a protective daemon fault. The development client revokes readiness and disconnects; existing motor transport-loss handling can shut down Klipper. This differs from a recoverable required-path observation pause. |
+| CFS path mutation uncertain or global bus fault | Emit a protective daemon fault. The Klipper client revokes readiness and disconnects; existing motor transport-loss handling can shut down Klipper. This differs from a recoverable required-path observation pause. |
 | Motor protection observation not verified | Use existing motor protection handling for an unverified-axis fault. The transport never supplies an invented healthy observation. |
 | Unexpected native transport loss | Existing transport-disconnect event; Klipper's motor handler invokes shutdown for reader/send errors when it is not already shut down. |
 
-The required-path pause preserves the resume interlock. Current device identity and required facts must be re-established; a user acknowledgment alone is not evidence of recovery. A separate dedicated recovery-dialog change is not part of the development implementation described here.
+The required-path pause preserves the resume interlock. Current device identity and required facts must be re-established; a user acknowledgment alone is not evidence of recovery.
 
-The implementation cannot establish actual mechanical stop latency from an IPC fault, and cannot interrupt every long admitted physical operation. Physical motor protection, CFS stop behavior, and end-to-end fault timing remain separate qualification boundaries.
+The implementation cannot establish actual mechanical stop latency from an IPC fault, and cannot interrupt every long admitted physical operation.
 
 ## IPC loss and fault propagation
 
@@ -161,7 +161,7 @@ A developer investigating a change to this failure path should compare matched i
 | Authority or identity loss | No new unauthorized TX, affected facts invalidated, unresolved lease retained until lawful closure or fault. |
 | Required-path or protection failure | Correct scope and application protection outcome, rather than a generic retry or silent continuation. |
 
-Compare actual TX counts, admission and closure deadlines, affected identity/path scope, and the Klipper result. Verify whether the baseline and changed implementation used matching inputs and evidence classes. Physical stop latency and electrical fault causality need independent physical evidence, not a modeled success.
+Compare actual TX counts, admission and closure deadlines, affected identity/path scope, and the Klipper result. Verify whether the baseline and changed implementation used matching inputs and evidence classes.
 
 ## Source map
 
@@ -173,5 +173,5 @@ Compare actual TX counts, admission and closure deadlines, affected identity/pat
 | `src/safety.c`, `src/recovery_policy.c` | Authorized context and recovery-policy validation. |
 | `src/journal.c` | Dirty and clean ownership, persistent same-boot quarantine. |
 | `src/daemon.c`, `src/control.c` | First reason latch, `trace_lease_detail()`, `bus_run()`, health and fault notifications. |
-| `client/k2_hardware_bus_client.py` | Request result handling, liveness, typed fault and disconnect. |
-| `client/box_cfs_lifecycle.patch`, `client/motor_pin_events.patch` | Development integration of required CFS path state and existing motor protection. |
+| Klipper repository: `klippy/extras/k2_hardware_bus_client.py` | Request result handling, liveness, typed fault and disconnect. |
+| Klipper repository: `klippy/extras/box.py`, `klippy/extras/motor_control.py` | Required CFS path state and motor protection. |
