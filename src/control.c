@@ -53,6 +53,10 @@ static void complete_quiesce(struct bus *s,unsigned i)
     s->verified_motors=0;
     s->verified_belts=0;
     s->cfs_verified_mask=0;
+    // A clean idle release invalidates the old principal's retained
+    // topology as well as current verification. A fresh owner must
+    // discover its own CFS identities before using runtime reclaim.
+    s->cfs_retained_mask=0;
     if(!s->fixture_capabilities) {
         s->expected_motors=0;
         s->expected_belts=0;

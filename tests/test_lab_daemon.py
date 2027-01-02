@@ -1705,6 +1705,97 @@ class ScopedReclaimFenceTests(unittest.TestCase):
                 self.assertEqual(call(6,query)[0],FENCED)
 
 
+class OwnerHandoffTests(unittest.TestCase):
+    def test_unproven_disconnect_is_terminal_even_after_idle_context(self):
+        from client.native_test_abi import _decode
+
+        for flags in (65, 2 | 64):
+            with self.subTest(flags=flags):
+                with Fixture(lambda *args: None, "--emulator-protocol",
+                             allow_loss=True, model="plus") as f:
+                    with socket.socket(socket.AF_UNIX,
+                                       socket.SOCK_SEQPACKET) as owner:
+                        owner.settimeout(2)
+                        owner.connect(f.socket)
+                        owner.sendall(encode(1, 1, b"K"))
+                        _, _, result, data = _decode(owner.recv(2048))
+                        self.assertEqual(result, OK)
+                        _, gen = struct.unpack_from("<QQ", data)
+                        owner.sendall(encode(9, 2, struct.pack("<QQIQQQQQ",
+                            gen, 1, flags, 1, 1, 1, 1, 1)))
+                        self.assertEqual(_decode(owner.recv(2048))[:3],
+                                         (128, 2, OK))
+                    self.assertNotEqual(f.proc.wait(timeout=2), 0)
+                    self.assertEqual(f.requests, [])
+
+    def test_fresh_owner_cannot_reclaim_predecessor_topology(self):
+        from client.native_test_abi import _decode
+
+        def wire(f, addr, fn):
+            if fn == 0xa2 and addr == 1:
+                f.send(identity(1, fn, 7))
+            elif fn == 0x0d:
+                f.send(frame(addr, fn, b""))
+            elif fn == 0x08:
+                f.send(frame(addr, fn, b"\x01"))
+            elif fn == 0x0a:
+                f.send(frame(addr, fn, bytes([25, 34, 0, 0, 0, 0])))
+
+        def call(sock, kind, seq, payload):
+            sock.sendall(encode(kind, seq, payload))
+            while True:
+                response, ident, status, data = _decode(sock.recv(2048))
+                self.assertEqual(ident, seq)
+                if response == 128:
+                    return status, data
+                self.assertEqual(response, 129)
+
+        with Fixture(wire, "--emulator-protocol", allow_loss=True,
+                     model="plus") as f:
+            flags = 65 | (1 << 11)
+            with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as old:
+                old.settimeout(10)
+                old.connect(f.socket)
+                status, data = call(old, 1, 1, b"K")
+                self.assertEqual(status, OK)
+                epoch, generation = struct.unpack_from("<QQ", data)
+                context = struct.pack("<QQIQQQQQ", generation, 1, flags,
+                                      1, 1, 1, 1, 1)
+                self.assertEqual(call(old, 9, 2, context)[0], OK)
+                status, snapshot = call(old, 11, 3,
+                    struct.pack("<QBBB", 1, 1, 1, 0)+bytes(52))
+                self.assertEqual((status, snapshot[0], snapshot[17]),
+                                 (OK, 4, 1))
+                self.assertEqual(call(old, 12, 4,
+                    struct.pack("<QQ", generation, 1)), (OK, b""))
+
+            with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as new:
+                new.settimeout(10)
+                new.connect(f.socket)
+                status, data = call(new, 1, 1, b"K")
+                self.assertEqual(status, OK)
+                new_epoch, new_generation = struct.unpack_from("<QQ", data)
+                self.assertEqual(new_epoch, epoch)
+                self.assertNotEqual(new_generation, generation)
+                self.assertEqual(data[24:26], bytes(2))
+                context = struct.pack("<QQIQQQQQ", new_generation, 1,
+                                      flags, 1, 1, 1, 1, 1)
+                self.assertEqual(call(new, 9, 2, context)[0], OK)
+                before = len(f.requests)
+                # This fresh principal must not use the released owner's
+                # retained CFS identity to authorize a runtime reclaim.
+                retained = struct.pack("<Q", 1)+bytes([1, 7])+bytes(50)
+                self.assertEqual(call(new, 13, 3, retained), (INVALID, b""))
+                self.assertEqual(len(f.requests), before)
+                status, snapshot = call(new, 11, 4,
+                    struct.pack("<QBBB", 1, 1, 1, 0)+bytes(52))
+                self.assertEqual((status, snapshot[0], snapshot[17]),
+                                 (OK, 4, 1))
+                self.assertEqual(call(new, 12, 5,
+                    struct.pack("<QQ", new_generation, 1)), (OK, b""))
+                self.assertIsNone(f.proc.poll())
+
+
 class AssignmentClosureTests(unittest.TestCase):
     def test_assignment_completed_while_motor_queue_nonidle(self):
         self._assignment_epoch_rollover(False)
