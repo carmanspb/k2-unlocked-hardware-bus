@@ -21,7 +21,7 @@ Response contracts include a single expected response, collection of multiple ap
 
 ## Motor and side-cache adapter
 
-`src/motor.c` classifies supported motor operations and their response types. Runtime observations and protection requests have distinct contracts from service writes, startup probes, and wake operations. Model-specific capability proof and current Klipper context are required where applicable.
+`src/motor.c` classifies supported motor operations and their response types. Runtime observations and protection requests have distinct contracts from service writes, startup probes, and wake operations. Configured capability scope, actual wire presence and current Klipper context are required where applicable.
 
 A protection response is checked for an exact correlated, applicable reply; the surrounding application interprets the protection state. The transport never converts an invalid protection response to a healthy result.
 
@@ -58,9 +58,9 @@ A new device adapter must describe its actual operations and evidence. Unknown o
 
 ## Versioned recovery configuration
 
-`config/recovery-v1.conf` has a required `version=1` and one entry per supported recovery class. `src/recovery_policy.c` parses the schema, checks valid flags and class limits, and records a fingerprint. Configuration is explicitly supplied to the daemon; the policy controls tolerances within the original lease, not safety or transmission ownership.
+The test policy example `config/recovery-v1.conf` has a required `version=1` and one entry per supported recovery class. `src/recovery_policy.c` parses the schema, checks valid flags and class limits, and records a fingerprint. Configuration is explicitly supplied to the daemon; the policy controls tolerances within the original lease, not safety or transmission ownership.
 
-The development policy uses these combinations:
+The test policy example uses these combinations:
 
 | Recovery class | Applicable flags |
 | --- | --- |
@@ -72,6 +72,16 @@ The development policy uses these combinations:
 - `finite-chatter` applies only to eligible healthy routine-read observations with bounded recognized unrelated traffic and established closure.
 
 No flag authorizes a second transmission, an altered response deadline, arbitrary foreign traffic, replay of a mutation, or acceptance of an unknown safety event. The scheduler's ownership and closure invariants are enforced regardless of the policy.
+
+## Readiness deadlines
+
+The test-only `config/readiness-v1.conf` illustrates the version 1 readiness
+schema. The external service supervisor supplies both required integer bounds:
+`motor_xy_driver_ready_ms` (50–5000) and `cfs_topology_ready_ms` (1–60000).
+Readiness observations complete early if the adapter establishes the required
+fact. A cutoff is a terminal failure to establish that fact, never a success
+delay. Physical strap settling, no-ACK receive closure, UART turnaround and
+belt constraints are separate from readiness. The 8 ms inter-frame quiet guard applies to normal mode; only test modes accept a quiet override. No motor-arm timing or CFS filament preload completion is inferred from a deadline.
 
 ## Outcome matrix
 

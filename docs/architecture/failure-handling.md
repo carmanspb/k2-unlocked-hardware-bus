@@ -1,6 +1,6 @@
 # Failure and error handling
 
-This reference is for developers tracing a Hardware Bus failure from its original request to the application decision. It describes the development implementation's error contract, not physical stop timing or authorization for active-print use.
+This reference is for developers tracing a Hardware Bus failure from its original request to the application decision.
 
 ## Responsibility and detection
 
@@ -20,12 +20,14 @@ The scheduler distinguishes a request refused before transmission from the outco
 | --- | --- | --- |
 | Admission not possible | Ineligible context, active session, busy wire, or expired ordinary queued work | INVALID, BUSY, DEFERRED, or cancellation as applicable. No TX; no new response ambiguity. |
 | Uncertain admitted read | Missing applicable reply, invalid correlated response, or incomplete evidence | TIMEOUT or AMBIGUOUS as appropriate; retain the affected response-key fence. |
+| Protection verification blocked by a conflicting admitted lease | Unexpected protection event cannot obtain a safe wire boundary. | LEASE_CONFLICT; no additional TX. Klipper handles unverified protection. |
+| Readiness cutoff | Driver or topology readiness not established within the configured deadline and ownership is resolved. | NOT_READY or an expired topology result; no fabricated wire timeout or readiness. |
 | Existing fence | Request matches unresolved response ownership | READ_FENCED before TX. This is not another device timeout. |
 | Uncertain mutation | Admitted write, path, or topology change lacks a verified outcome | Quarantine applicable scope; escalate unresolved path/topology effects where required; never automatically replay. |
 | Transport-wide fault | UART or control failure, unclosed wire, critical deadline, or invalid invariant | Latch unhealthy state; emit a daemon-level typed fault. |
 | Device or metadata unavailable | An applicable identity, state, or optional fact cannot be established | Invalidate affected facts; optional absence does not establish core motor failure. |
 
-The local IPC status set in `src/ipc.h` also includes OK, CANCELLED, FAULT, and BLOCKED_LOADER. TIMEOUT is not a generic result for an uncertain write or response collection. The client rejects that result for an operation outside the safe-read contract.
+The local IPC status set in `src/ipc.h` also includes OK, CANCELLED, FAULT, BLOCKED_LOADER, LEASE_CONFLICT, and NOT_READY. TIMEOUT is not a generic result for an uncertain write or response collection. The client rejects that result for an operation outside the safe-read contract.
 
 The following diagram illustrates the decision, not a second runtime state machine. The actual scheduler collects replies before establishing final closure.
 
@@ -96,7 +98,7 @@ See [Scheduling and recovery](scheduling-and-recovery.md) for the lease state ma
 
 ## Daemon fault types and deadlines
 
-The development implementation separates queue, original response, transmitter drain, session, output, and closure deadlines. Its provisional laboratory liveness ceiling is not a physical motor-safety latency budget.
+The scheduler separates queue, original response, transmitter drain, session, output, and closure deadlines. A queue or session liveness deadline is distinct from a motor protection observation.
 
 | Native fault | Meaning |
 | --- | --- |
@@ -114,18 +116,20 @@ The development implementation separates queue, original response, transmitter d
 
 The client distinguishes DEFERRED, AMBIGUOUS, READ_FENCED, and TIMEOUT in `_do_wire()`. Klipper applies the resulting application policy:
 
-| Application condition | Development behavior |
+| Application condition | Application response |
 | --- | --- |
 | Optional side metadata unavailable | Return the scoped observation as unavailable; do not imply core protection failure or trust stale metadata. |
 | Non-required CFS unit or metadata unavailable | Invalidate affected facts, keep unrelated verified devices distinct, and retain required identity boundaries. |
 | Required CFS path state unavailable during a print | Preserve known path identity, account for observation freshness/fences, and use the existing application protective pause and resume block. A pre-TX deferral is not a missed device reply, but a required active path still has a freshness bound. |
-| CFS path mutation uncertain or global bus fault | Emit a protective daemon fault. The development client revokes readiness and disconnects; existing motor transport-loss handling can shut down Klipper. This differs from a recoverable required-path observation pause. |
+| CFS path mutation uncertain or global bus fault | Emit a protective daemon fault. The Klipper client revokes readiness and disconnects; existing motor transport-loss handling can shut down Klipper. This differs from a recoverable required-path observation pause. |
+| Protection verification refused by an unresolved conflicting lease | Klipper invokes its unverified protection handling without waiting for a new transmission; the refusal does not itself declare a daemon-wide fault. |
+| Driver or topology readiness cutoff | Preserve the affected readiness interlock; no extra request or false readiness. |
 | Motor protection observation not verified | Use existing motor protection handling for an unverified-axis fault. The transport never supplies an invented healthy observation. |
 | Unexpected native transport loss | Existing transport-disconnect event; Klipper's motor handler invokes shutdown for reader/send errors when it is not already shut down. |
 
-The required-path pause preserves the resume interlock. Current device identity and required facts must be re-established; a user acknowledgment alone is not evidence of recovery. A separate dedicated recovery-dialog change is not part of the development implementation described here.
+The required-path pause preserves the resume interlock. Current device identity and required facts must be re-established; a user acknowledgment alone is not evidence of recovery.
 
-The implementation cannot establish actual mechanical stop latency from an IPC fault, and cannot interrupt every long admitted physical operation. Physical motor protection, CFS stop behavior, and end-to-end fault timing remain separate qualification boundaries.
+The implementation cannot establish actual mechanical stop latency from an IPC fault, and cannot interrupt every long admitted physical operation.
 
 ## IPC loss and fault propagation
 
@@ -161,7 +165,7 @@ A developer investigating a change to this failure path should compare matched i
 | Authority or identity loss | No new unauthorized TX, affected facts invalidated, unresolved lease retained until lawful closure or fault. |
 | Required-path or protection failure | Correct scope and application protection outcome, rather than a generic retry or silent continuation. |
 
-Compare actual TX counts, admission and closure deadlines, affected identity/path scope, and the Klipper result. Verify whether the baseline and changed implementation used matching inputs and evidence classes. Physical stop latency and electrical fault causality need independent physical evidence, not a modeled success.
+Compare actual TX counts, admission and closure deadlines, affected identity/path scope, and the Klipper result. Verify whether the baseline and changed implementation used matching inputs and evidence classes.
 
 ## Source map
 
@@ -173,5 +177,5 @@ Compare actual TX counts, admission and closure deadlines, affected identity/pat
 | `src/safety.c`, `src/recovery_policy.c` | Authorized context and recovery-policy validation. |
 | `src/journal.c` | Dirty and clean ownership, persistent same-boot quarantine. |
 | `src/daemon.c`, `src/control.c` | First reason latch, `trace_lease_detail()`, `bus_run()`, health and fault notifications. |
-| `client/k2_hardware_bus_client.py` | Request result handling, liveness, typed fault and disconnect. |
-| `client/box_cfs_lifecycle.patch`, `client/motor_pin_events.patch` | Development integration of required CFS path state and existing motor protection. |
+| Klipper repository: `klippy/extras/k2_hardware_bus_client.py` | Request result handling, liveness, typed fault and disconnect. |
+| Klipper repository: `klippy/extras/box.py`, `klippy/extras/motor_control.py` | Required CFS path state and motor protection. |

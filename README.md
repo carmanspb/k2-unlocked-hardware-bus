@@ -14,13 +14,16 @@
 
 Hardware Bus is a native C service designed to manage shared peripheral communication for [K2 Unlocked](https://github.com/carmanspb/k2-unlocked) printers. It keeps the peripheral transport separate from Klipper's motion control and standard MCU communication.
 
-This repository contains the development project documentation. The implementation is not released or available for printer installation.
+This repository contains the native transport and its host tests.
+[K2 Unlocked Platform Services](https://github.com/carmanspb/k2-unlocked-platform-services)
+owns service lifecycle and deployed policy; Klipper owns the client.
 
 ## Developer reference
 
 - [Architecture](docs/README.md)
+- [Local IPC contract](docs/ipc.md)
 - [Contributing](CONTRIBUTING.md)
 
 ## Affiliation
 
-K2 Unlocked is an independent open-source project. Creality has no affiliation with the project and does not endorse it.
+K2 Unlocked is an independent open-source project for Creality K2 printers. Creality has no affiliation with K2 Unlocked and does not endorse it. K2 Unlocked does not bundle proprietary Creality code, scripts, or binaries. The printer's controllers and MCUs continue to run the Creality firmware already installed on them.
