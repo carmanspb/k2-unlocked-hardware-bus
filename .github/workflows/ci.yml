@@ -18,3 +18,40 @@ jobs:
           persist-credentials: false
       - name: Validate repository documentation and configuration
         run: python3 .github/scripts/check-repository.py
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install ARM toolchain
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+      - name: Verify host behavior and sanitizers
+        run: |
+          make check
+          make check-faults
+          make sanitize
+      - name: Verify reproducible ARM payload in independent source trees
+        run: |
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          export K2_BUS_BUILD_ID="$(git rev-parse HEAD)"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          for build in first-build independent-second-build; do
+            mkdir "$work/$build"
+            git archive HEAD | tar -xf - -C "$work/$build"
+            (cd "$work/$build" && packaging/build-runtime-payload.sh)
+          done
+          binary=build/arm/k2-hardware-bus
+          archive=release-assets/k2-unlocked-hardware-bus.tar.gz
+          cmp "$work/first-build/$binary" "$work/independent-second-build/$binary"
+          cmp "$work/first-build/$archive" "$work/independent-second-build/$archive"
+          sha256sum "$work/first-build/$binary" "$work/first-build/$archive"
+          mkdir -p release-assets
+          cp "$work/first-build/$archive" "$archive"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: k2-unlocked-hardware-bus-linux-armv7
+          path: release-assets/k2-unlocked-hardware-bus.tar.gz
+          if-no-files-found: error

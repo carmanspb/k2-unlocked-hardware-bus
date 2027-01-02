@@ -1,10 +1,10 @@
-"""Check the documentation-only repository bootstrap without claiming native CI."""
+"""Check repository documentation, rulesets and native source entry points."""
 from pathlib import Path
 import json
 import re
 
 root = Path(__file__).resolve().parents[2]
-assert not (root / "src").exists(), "Activate native CI with the reviewed implementation"
+assert (root / "src/main.c").is_file() and (root / "Makefile").is_file()
 for source in root.rglob("*.md"):
     text = source.read_text()
     for target in re.findall(r"\]\(([^)]+)\)", text):
@@ -18,4 +18,4 @@ for path in (root / ".github/rulesets").glob("*.json"):
     assert rules["target"] == "branch" and rules["enforcement"] == "active"
     assert rules["conditions"]["ref_name"]["include"]
 
-print("Repository documentation and ruleset checks passed; native source not present.")
+print("Repository documentation and ruleset checks passed.")
