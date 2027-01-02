@@ -101,4 +101,10 @@ There are three distinct CFS entry paths:
 
 Klipper and the daemon track client, CFS, inventory, operation, path, and identity generations. A topology invalidation must precede acceptance of fresh facts. Stale progress cannot revive an offline device.
 
+A clean, acknowledged idle owner release invalidates both verified and retained
+CFS identities. A new Klipper principal receives a fresh generation and must
+discover its topology before runtime reclaim; the previous owner's retained
+identity cannot grant authority. An unacknowledged owner disconnect is still
+a terminal fault, even if the last reported context was idle.
+
 A settled lifecycle with zero observed optional CFS devices does not imply failure of the core motor path. A verified CFS identity is also not equivalent to complete state or valid filament metadata.
