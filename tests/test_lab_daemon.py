@@ -1126,6 +1126,50 @@ class FiniteChatterClosureTests(unittest.TestCase):
     def test_explicit_periodic_healthy_protection_finite_chatter_closes(self):
         self.replay_optional_or_periodic("periodic")
 
+    def test_periodic_closed_silence_is_typed_only_in_safe_print_context(self):
+        from client.native_test_abi import _decode, PERIODIC_CLOSED_SILENCE, FENCED, TIMEOUT
+        for case in ("silent_print", "foreign_fault", "crc", "idle", "homing", "active_path"):
+            with self.subTest(case=case):
+                def wire(f, addr, fn):
+                    if fn == 0x0c:
+                        if case == "foreign_fault":
+                            f.send(frame(0x82, 0x0c, bytes([1])+bytes(7), status=2))
+                        elif case == "crc":
+                            bad=frame(addr, fn, bytes(8))
+                            f.send(bad[:-1]+bytes([bad[-1]^1]))
+                    elif fn == 5:
+                        f.send(frame(addr, fn, bytes([0,1,1])))
+                    else:
+                        self.fail("unexpected wire operation")
+                with Fixture(wire,"--emulator-protocol",allow_loss=True) as f:
+                    with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as sock:
+                        sock.settimeout(3);sock.connect(f.socket)
+                        def call(id,kind,payload):
+                            sock.sendall(encode(kind,id,payload))
+                            return _decode(sock.recv(2048))
+                        _,_,_,data=call(1,1,b"K");_,gen=struct.unpack_from("<QQ",data)
+                        flags=(1<<6)|(1<<16)|(1<<17)
+                        flags |= 1 if case=="idle" else (1<<1)
+                        if case=="homing": flags |= 1<<2
+                        if case=="active_path": flags |= 1<<3
+                        self.assertEqual(call(2,9,struct.pack("<QQIQQQQQ",gen,1,flags,1,1,1,1,1))[2],OK)
+                        def req(fn,payload,flag=0):
+                            body=bytes([0x81,4,0,fn,payload])
+                            return struct.pack("<QQIBBB",0,1,100,1,flag,0)+bytes(14)+body
+                        result=call(3,6,req(0x0c,11,8))[2]
+                        if case=="silent_print":
+                            self.assertEqual(result,PERIODIC_CLOSED_SILENCE)
+                        else:
+                            self.assertNotEqual(result,PERIODIC_CLOSED_SILENCE)
+                        self.assertEqual(call(4,6,req(0x0c,11,8))[2],FENCED)
+                        # Distinct read is not a replay or clearance of original key.
+                        if case=="silent_print":
+                            self.assertEqual(call(5,6,req(5,4))[2],OK)
+                            self.assertEqual(call(6,6,req(0x0c,11,8))[2],FENCED)
+                            self.assertEqual(f.requests,[(0x81,0x0c),(0x81,5)])
+                        else:
+                            self.assertEqual(f.requests,[(0x81,0x0c)])
+
     def test_actual_periodic_protection_fault_never_extended(self):
         self.replay_optional_or_periodic("periodic_fault")
 
