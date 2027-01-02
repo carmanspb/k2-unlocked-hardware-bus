@@ -12,6 +12,7 @@ import fcntl
 import os
 import pty
 import select
+import signal
 import socket
 import struct
 import subprocess
@@ -25,9 +26,21 @@ from client.k2_hardware_bus import encode, decode, OK, AMBIGUOUS, FENCED
 
 class JournalRestartTests(unittest.TestCase):
     def launch(self, tty, path):
-        return subprocess.Popen([BINARY,"--emulator-protocol",tty,path,
-                                 "--emulator-model","plus","--synthetic-pty"],
-                                stderr=subprocess.DEVNULL)
+        # Keep startup diagnostics without a blocking subprocess pipe.
+        startup_log=tempfile.TemporaryFile()
+        self.addCleanup(startup_log.close)
+        proc=subprocess.Popen([BINARY,"--emulator-protocol",tty,path,
+                               "--emulator-model","plus","--synthetic-pty"],
+                              stderr=startup_log)
+        proc.startup_log=startup_log
+        return proc
+
+    def startup_diagnostics(self, proc):
+        log=getattr(proc,"startup_log",None)
+        if log is None:
+            return ""
+        log.seek(0)
+        return log.read().decode(errors="replace")
 
     def connect(self, proc, path):
         sock=socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET)
@@ -36,11 +49,14 @@ class JournalRestartTests(unittest.TestCase):
             try:
                 sock.connect(path)
                 return sock
-            except OSError:
-                self.assertIsNone(proc.poll())
+            except OSError as error:
+                if proc.poll() is not None:
+                    sock.close()
+                    self.fail(f"protocol daemon exited {proc.returncode} while connecting: "
+                              f"{error}; {self.startup_diagnostics(proc)}")
                 time.sleep(.01)
         sock.close()
-        self.fail("protocol daemon not reachable")
+        self.fail(f"protocol daemon not reachable: {self.startup_diagnostics(proc)}")
 
     def context(self, sock, flags=0):
         sock.sendall(encode(1,1,b"K"))
@@ -66,8 +82,9 @@ class JournalRestartTests(unittest.TestCase):
         return data
 
     def kill_reset_pty(self,proc,slave):
+        self.assertIsNone(proc.poll())
         proc.kill()
-        proc.wait(timeout=2)
+        self.assertEqual(proc.wait(timeout=2),-signal.SIGKILL)
         # Synthetic PTY master/slave remain open across process crash.
         # Clear only the test kernel's exclusive-open latch, not remote bytes.
         fcntl.ioctl(slave,termios.TIOCNXCL)
