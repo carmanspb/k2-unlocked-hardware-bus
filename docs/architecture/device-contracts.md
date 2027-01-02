@@ -81,8 +81,7 @@ schema. The external service supervisor supplies both required integer bounds:
 Readiness observations complete early if the adapter establishes the required
 fact. A cutoff is a terminal failure to establish that fact, never a success
 delay. Physical strap settling, no-ACK receive closure, UART turnaround and
-belt constraints are separate from readiness. The inherited 8 ms inter-frame quiet guard remains in physical mode; only explicit lab modes accept a quiet override. No physical motor-arm timing or CFS filament preload completion is inferred from a deadline. The initial
-readiness sample values are not qualified physical timing minima.
+belt constraints are separate from readiness. The 8 ms inter-frame quiet guard applies to normal mode; only test modes accept a quiet override. No motor-arm timing or CFS filament preload completion is inferred from a deadline.
 
 ## Outcome matrix
 

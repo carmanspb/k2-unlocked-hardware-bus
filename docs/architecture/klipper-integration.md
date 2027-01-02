@@ -4,7 +4,7 @@ This reference describes the local application programming interface used by the
 
 ## IPC transport and identity
 
-`src/ipc.h` defines the version-2 packet contract, bounded packet size and message/result types. The daemon uses an AF_UNIX sequence-packet socket so one local message has a defined boundary. It checks peer credentials and maintains one authenticated Klipper control owner.
+`src/ipc.h` defines the version-4 packet contract, bounded packet size and message/result types. The daemon uses an AF_UNIX sequence-packet socket so one local message has a defined boundary. It checks peer credentials and maintains one authenticated Klipper control owner.
 
 Each client has a current generation. The daemon epoch, request ID, context revision, and session token tie requests, progress, completion, and fault notifications to the originating scope. A different connection cannot inherit the earlier owner's token or stale completion. The client validates response and generation evidence before delivering it to the application.
 
@@ -14,7 +14,7 @@ The following lists the abstract messages rather than a vendor wire format. The 
 
 | Message | Direction and purpose |
 | --- | --- |
-| `HELLO` | Client establishes recognized role and current daemon/client identity. |
+| `HELLO` | Establish recognized role, configured motor/belt address masks and current daemon/client identity. |
 | `PING` | Client checks transport liveness through the control channel. |
 | `CONTEXT` | Authenticated owner publishes a current revision and generation-scoped Klipper facts. |
 | `REQUEST` | Client submits a typed operation with its response budget and required context/session. |
@@ -29,7 +29,7 @@ The following lists the abstract messages rather than a vendor wire format. The 
 | `CFS_PROGRESS` | Daemon publishes contiguous lifecycle progress and applicable generation-scoped observations. |
 | `FAULT_EVENT` | Daemon reports latched transport or ownership failure independently of ordinary request completion. |
 
-The result set includes OK, BUSY, INVALID, TIMEOUT, AMBIGUOUS, CANCELLED, FAULT, BLOCKED_LOADER, DEFERRED, and READ_FENCED. These are not interchangeable: for example, DEFERRED means the request has not transmitted, while AMBIGUOUS may describe a completed but unverified wire outcome.
+The result set includes OK, BUSY, INVALID, TIMEOUT, AMBIGUOUS, CANCELLED, FAULT, BLOCKED_LOADER, DEFERRED, READ_FENCED, LEASE_CONFLICT, and NOT_READY. These are not interchangeable: for example, DEFERRED means the request has not transmitted, while AMBIGUOUS may describe a completed but unverified wire outcome.
 
 ## Client implementation
 

@@ -68,6 +68,7 @@ The CFS coordinator is implemented in `src/cfs_lifecycle.c`; assignment logic is
 | `CFS_LIFE_SETTLED` | Return the completed stage result. | The outcome contains individual fact states, not a blanket readiness assertion. |
 | `CFS_LIFE_FAILED` / `CFS_LIFE_IDENTITY_CHANGED` | Expose failure or replacement identity. | Caller re-evaluates current authority and device scope. |
 | `CFS_LIFE_AUTHORITY_CANCELLED` / `CFS_LIFE_LOADER_BLOCKED` | End work whose context or loader transition is no longer eligible. | No speculative mutation. |
+| `CFS_LIFE_EXPIRED` | End work at the original topology deadline with closed ownership. | No new verified topology map; unresolved topology mutations fault instead. |
 
 The assignment plan has its own ready, assignment pending, verification pending, global transition pending, reinventory, complete, and failed states. An assignment response is not application-ready proof. The plan verifies the identity at the intended address before binding. If a loader requires a global application transition, it uses independently current idle authority, revokes old topology and obtains fresh observations before more mutations. A response to that transition is never treated as application readiness.
 
@@ -78,6 +79,7 @@ The lifecycle task contract is completion-driven:
 3. `cfs_lifecycle_observe()` accepts only applicable replies for that task.
 4. `cfs_lifecycle_finish()` advances facts after proven closure. A timeout alone does not free an address or close a lease.
 5. `cfs_lifecycle_cancel()` revokes future authority without reclassifying an outstanding transaction as finished.
+6. `cfs_lifecycle_expire()` terminates at the immutable service-configured topology cutoff without publishing late readiness; admitted work still needs legal closure. A clean scoped reclaim expiry preserves unrelated verified addresses.
 
 A cancellation that follows a completed assignment differs from revocation before a future mutation. Closed identity evidence belongs to its original observation; subsequent mutations still require current authorization.
 
@@ -87,7 +89,7 @@ Each `cfs_device_stage` records wire verification, driver binding, inventory gen
 
 For an ordinary startup, policy is established where required before presence; presence permits hub observation, and optional metadata can then be gathered. A failure marks dependent facts skipped rather than inventing data. An already bound device's eligible state reads can progress between discovery or assignment transactions for another device.
 
-The motor adapter has separate startup evidence. Klipper drives the strap sequence and publishes the held/restored proof for the current motor generation. Probes and model-specific capability observations are admitted only under the corresponding context. Runtime motor operations require a verified current capability and restored strap state. Hardware Bus transports those operations; Klipper applies the motor result and protection decision.
+The motor adapter has separate startup evidence. Klipper drives the strap sequence and publishes the held/restored proof for the current motor generation. Probes and configured capability observations are admitted only under the corresponding context. Runtime motor operations require a verified current capability and restored strap state. Hardware Bus transports those operations; Klipper applies the motor result and protection decision.
 
 ## Reconnect and identity changes
 
