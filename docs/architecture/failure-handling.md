@@ -22,6 +22,7 @@ The scheduler distinguishes a request refused before transmission from the outco
 | Uncertain admitted read | Missing applicable reply, invalid correlated response, or incomplete evidence | TIMEOUT or AMBIGUOUS as appropriate; retain the affected response-key fence. |
 | Protection verification blocked by a conflicting admitted lease | Unexpected protection event cannot obtain a safe wire boundary. | LEASE_CONFLICT; no additional TX. Klipper handles unverified protection. |
 | Readiness cutoff | Driver or topology readiness not established within the configured deadline and ownership is resolved. | NOT_READY or an expired topology result; no fabricated wire timeout or readiness. |
+| Closed periodic silence | Ready printing, an admitted periodic protection read, no observed response bytes, verified closure and live authority. | PERIODIC_CLOSED_SILENCE. Preserve the read fence; the application may determine whether a controlled pause is safe. |
 | Existing fence | Request matches unresolved response ownership | READ_FENCED before TX. This is not another device timeout. |
 | Uncertain mutation | Admitted write, path, or topology change lacks a verified outcome | Quarantine applicable scope; escalate unresolved path/topology effects where required; never automatically replay. |
 | Transport-wide fault | UART or control failure, unclosed wire, critical deadline, or invalid invariant | Latch unhealthy state; emit a daemon-level typed fault. |

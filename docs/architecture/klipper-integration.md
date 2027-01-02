@@ -29,7 +29,7 @@ The following lists the abstract messages rather than a vendor wire format. The 
 | `CFS_PROGRESS` | Daemon publishes contiguous lifecycle progress and applicable generation-scoped observations. |
 | `FAULT_EVENT` | Daemon reports latched transport or ownership failure independently of ordinary request completion. |
 
-The result set includes OK, BUSY, INVALID, TIMEOUT, AMBIGUOUS, CANCELLED, FAULT, BLOCKED_LOADER, DEFERRED, READ_FENCED, LEASE_CONFLICT, and NOT_READY. These are not interchangeable: for example, DEFERRED means the request has not transmitted, while AMBIGUOUS may describe a completed but unverified wire outcome.
+The result set includes OK, BUSY, INVALID, TIMEOUT, AMBIGUOUS, CANCELLED, FAULT, BLOCKED_LOADER, DEFERRED, READ_FENCED, LEASE_CONFLICT, NOT_READY, and PERIODIC_CLOSED_SILENCE. These are not interchangeable: for example, DEFERRED means the request has not transmitted, while AMBIGUOUS may describe a completed but unverified wire outcome.
 
 ## Client implementation
 

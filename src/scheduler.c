@@ -19,6 +19,8 @@
 #define TIOCSER_TEMT 1
 #endif
 
+static bool closed_periodic_silence(const struct bus *s);
+
 static void finish_job(struct bus *s, unsigned i)
 {
     struct client *c = &s->clients[i];
@@ -26,7 +28,8 @@ static void finish_job(struct bus *s, unsigned i)
         inventory_packet(s,i,s->inventory.phase == INV_COMPLETE ? IPC_OK : IPC_AMBIGUOUS);
     } else {
         struct ipc_packet p = {.kind=IPC_COMPLETE, .id=s->lease.generic?s->lease.id:c->request_id};
-        p.result = s->lease.outcome == PROBE_OK ? IPC_OK :
+        p.result = closed_periodic_silence(s) ? IPC_PERIODIC_CLOSED_SILENCE :
+                   s->lease.outcome == PROBE_OK ? IPC_OK :
                    s->lease.outcome == PROBE_TIMEOUT &&
                    !(s->lease.generic && s->lease.work.mutation) ? IPC_TIMEOUT :
                    s->lease.outcome == PROBE_CANCELLED ? IPC_CANCELLED : IPC_AMBIGUOUS;
@@ -91,6 +94,31 @@ static bool recovery_scope_live(const struct bus *s)
     const struct k2_context *then=&l->admitted_context;
     const struct k2_context *now=&s->clients[l->owner].context;
     return k2_work_recovery_scope(&l->work,then,now);
+}
+
+/* Only exact periodic silence with committed quiet closure is eligible for
+ * an application-side controlled pause. This does not clear the read fence
+ * or imply remote motor position, driver or protection health. */
+static bool closed_periodic_silence(const struct bus *s)
+{
+    const struct lease *l=&s->lease;
+    if(!s->healthy || !l->generic || l->outcome!=PROBE_TIMEOUT ||
+       !(l->work.request.flags&REQ_PERIODIC) || l->got_reply || l->malformed ||
+       l->rx_corruption || l->cancelled || l->diagnostics.first_rx ||
+       l->diagnostics.overflow || l->diagnostics.reasons ||
+       l->written!=l->tx.len || (!l->tx_verified&&!s->synthetic_pty) ||
+       (!s->journal.record&&!s->synthetic_pty) || s->global_transition_pending ||
+       s->session_token || !recovery_scope_live(s) ||
+       work_fence_status(s,&l->work)!=IPC_READ_FENCED) return false;
+    const uint32_t required=CTX_PRINTING|CTX_MOTOR_READY|CTX_MOTOR_TERMINAL;
+    const uint32_t excluded=CTX_HOMING|CTX_CFS_PATH|CTX_PAUSED|CTX_SHUTDOWN;
+    const uint32_t before=l->admitted_context.flags;
+    const uint32_t now=s->clients[l->owner].context.flags;
+    if((before&required)!=required || (now&required)!=required ||
+       ((before|now)&excluded)) return false;
+    for(unsigned k=0;k<OBS_COUNT;k++)
+        if(l->diagnostics.counts[k])return false;
+    return true;
 }
 
 static bool persist_closed(struct bus *s)
