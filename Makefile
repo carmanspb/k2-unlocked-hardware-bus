@@ -63,6 +63,6 @@ check-faults: all $(BUILD)/recovery-v1.conf $(BUILD)/readiness-v1.conf $(BUILD)/
 sanitize: $(BUILD)/recovery-v1.conf $(BUILD)/readiness-v1.conf
 	$(MAKE) BUILD=build/sanitize CFLAGS='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-pie -no-pie' check
 arm:
-	$(MAKE) BUILD=build/arm CC=arm-linux-gnueabihf-gcc CFLAGS='-Os -g -static' all
+	$(MAKE) BUILD=build/arm CC=arm-linux-gnueabihf-gcc CFLAGS='-Os -g -static -ffile-prefix-map=$(CURDIR)=.' all
 clean:
 	rm -rf build
