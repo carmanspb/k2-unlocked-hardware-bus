@@ -23,21 +23,33 @@ The configured persistent sink stores newline-delimited text records beginning w
 | `build`, `abi`, `policy_version` | Build identifier text and numeric local IPC and recovery schema versions. |
 | `policy_fnv64`, `policy_mask` | Fixed-width hexadecimal policy fingerprint and class-flag mask; identify the loaded configuration without dumping it. |
 | `log_drops`, `rotation_conflicts` | Cumulative persistent-sink drop and rotation conflict counters. |
+| `event_conflicts`, `request_refusals` | Cumulative protection verification conflicts and request refusals. A bounded fallback summary marks omitted fields with `summary_truncated=1`. |
 
-Default summary records include `transport_ready`, `lease_problem`, `transport_fault`, and `stopped`. Repeated `pre_tx_deferred`, `read_fenced`, `read_recovered_in_owned_lease`, `read_recovered_complete_trailing_crc`, and `read_chatter_closed_before_original_deadline` are sampled at occurrence counts 1, 2, 4, 8, and successive powers of two. Full counters remain available through HEALTH.
+Default summary records include `transport_ready`, `lease_problem`, `transport_fault`, and `stopped`. Repeated `pre_tx_deferred`, `read_fenced`, `read_recovered_in_owned_lease`, `read_recovered_complete_trailing_crc`, and `read_chatter_closed_before_original_deadline` are sampled at occurrence counts 1, 2, 4, 8, and successive powers of two. The HEALTH request exposes cumulative transport and recovery counters.
 
 The optional diagnostic trace adds events such as `lease_admit`, `tx_end_queued`, `tx_closed`, `wire_closing`, `lease_close`, and lifecycle completion details. These are not guaranteed in default persistent summaries. Neither stream includes arbitrary raw frame payloads or physical device identities.
 
 Correlate a record using daemon epoch, job, event type, operation scope, and monotonic time, then compare the build and policy identity. For pre-TX `pre_tx_deferred` and `read_fenced` records, `trace_request()` supplies the proposed job/address/fn. The deadline, operation, and lifecycle fields are zero, not inherited from a previous lease. The IPC fault itself additionally carries client generation and session scope. The ordinary summary record does not carry every request’s generation, session token, complete context revisions, exact per-request queue duration, or every frame. For an admitted failed or uncertain lease, use the following dedicated detail record when retained.
 
-## Admitted-lease failure detail
+## Request refusals, conflicts, and completions
 
-The daemon emits `event=lease_detail`, a bounded best-effort record for a failed, cancelled, or uncertain admitted lease. The reactor keeps a fixed set of counters and timestamps in `struct lease_diagnostics`. `observe_lease()` in `src/internal.h` updates them; `trace_lease_detail()` in `src/daemon.c` emits no more than one record for the lease at its problem/terminal boundary. These observations do not change admission, response matching, or recovery predicates.
+| Event | Fields and interpretation |
+| --- | --- |
+| `request_refused` | Proposed request and generation, typed `status`, `no_tx=1`, `cause`, `critical`, and `cause_count` (per cause and critical class); current context revision, motor/CFS generation and session; `active_job`, `active_gen`, address/function/state/deadline identify the current lease if present. |
+| `event_verification_conflict` | Requested protection verification was not sent (`no_tx=1`, LEASE_CONFLICT). The `blocker_*` fields identify the blocking lease's job, generation, address, function, family, stage, state, session, deadline, elapsed time, and observed-reply flag. |
+| `request_completion` | Correlated job, daemon/client generation, address/function, final IPC `status`, queued TX bytes and verified TX closure. Normal successful requests stay quiet unless detailed diagnostics were emitted. |
+
+Refusal events are sampled per cause and critical class at counts 1, 2, 4, 8, and successive powers of two; fault refusals are always submitted to the bounded sink. Protection conflicts use their own occurrence count. The optional diagnostic trace removes these sampling restrictions.
+
+## Admitted-lease detail
+
+The daemon emits `event=lease_detail`, a bounded best-effort record for a failed, cancelled, or uncertain admitted lease and selected recovered reads. The reactor keeps a fixed set of counters and timestamps in `struct lease_diagnostics`. `observe_lease()` in `src/internal.h` updates them; `trace_lease_detail()` in `src/daemon.c` emits no more than one record for the lease at its problem/terminal boundary. These observations do not change admission, response matching, or recovery predicates.
 
 | Fields | Representation and meaning |
 | --- | --- |
 | `epoch`, `gen`, `job`, `task`, `start_ns` | Unsigned daemon epoch, owner generation, request and lifecycle task IDs, and monotonic lease start in nanoseconds. Correlate with the summary epoch/job and start time; task identifies a lifecycle sub-operation when applicable. |
 | `address`, `fn`, `state`, `outcome`, `fault`, `cancelled` | Numeric addressed operation, wire state, operation result, first daemon fault, and cancellation flag. They describe the lease at emission, not a raw frame or payload. |
+| `disposition` | `terminal` for a lease with a completed outcome, `aborted` for an interrupted lease with `outcome=-1`. |
 | `detail` | Hexadecimal mask of additional diagnostic reason flags. |
 | `tx_bytes`, `tx_verified`, `partial_bytes`, `reply_status` | Bytes queued to the transmitter, verified TX-closure flag, remaining parser partial-byte count, and available correlated reply status (−1 when unavailable). Queued bytes are not proof of physical transmission. |
 | `first_rx_us`, `last_rx_us`, `tx_closed_us`, `first_match_us` | Signed microseconds relative to lease start; −1 means no recorded observation. RX and match observations use reactor-read batch or partial-expiration dispatch time, not exact wire-frame arrival ordering. TX-close time refers to the recorded transition into the response window; use the separate verified flag. |
@@ -57,6 +69,8 @@ The detail mask is defined in `src/daemon.h`:
 | 64 | A foreign event blocked qualified recovery. |
 
 Inspect the parser and adapter observations in `parsed()`, `handle_work_frame()`, and `handle_frame()`; completion flags and final outcome come from `close_lease()`. Daemon shutdown emits a pending lease detail through `bus_run()` when possible. An idle fault does not invent a lease detail.
+
+For generic read recovery involving corruption or a finite chatter hold, `lease_recovery_detail` records the same epoch/generation/job and disposition, numeric policy class, permitted flags, actual recovery mode, first/last bad observation relative to lease start, original deadline, session and admitted revision. Successful recovery detail follows the same sampled recovery-event selection as its summary (or full diagnostic trace), so selected summary and detail can be correlated.
 
 The detail record follows the same bounded nonblocking writer as ordinary summaries, so it can be dropped under pressure. Terminal fault/stopped summary records have a separate bounded reserve; they do not guarantee retention of the associated detail.
 
@@ -92,7 +106,7 @@ not emitted by default.
 
 `src/logger.c` owns the bounded diagnostic sink. The reactor writes bounded events to a nonblocking producer pipe; an independent writer handles persistent output. Disk writes, date-based rotation, partial-tail repair, and compaction remain off the normal transport hot path. Initial logger setup is separate from normal request dispatch.
 
-The persistent diagnostic file path comes from the external service supervisor. The logger restricts summary files and dated rotations to mode `0640` with the daemon's effective group; other files retain the private process umask. It rotates by local date, retains five dated backups, and caps the daily file at one MiB. The health response reports the requested, active, and degraded states separately for diagnostic output. The bounded producer pipe can drop records under pressure. Rotation conflicts and storage failures are observable; a failed persistent sink cannot introduce a serial write wait. Terminal fault/stopped records use a bounded separate reserve. Partial-tail repair and compaction preserve bounded records; neither retention nor fault delivery to disk is an unlimited guarantee.
+The persistent diagnostic file path comes from the external service supervisor. The logger restricts summary files and dated rotations to mode `0640` with the daemon's effective group; other files retain the private process umask. It rotates by local date, retains five dated backups, and caps the daily file at one MiB. The health response reports the requested, active, and degraded states separately for diagnostic output. The bounded producer pipe can drop records under pressure. Rotation conflicts and storage failures are observable; a failed persistent sink cannot introduce a serial write wait. Terminal fault/stopped records use a bounded separate reserve. Partial-tail repair and compaction preserve bounded records; neither retention nor fault delivery to disk is an unlimited guarantee. After draining the writer, `log_sink_final` reports `dropped`, `format_dropped`, `rotation_conflicts`, `retired_files`, `retired_bytes`, `repaired_bytes`, `compacted_bytes`, and `sink_problem`. This distinguishes delivery loss, formatting rejection, and storage retention/repair from transport failure.
 
 `src/watchdog.c` runs an independent liveness worker. The reactor answers its ping on the event loop; a stalled reactor cannot declare itself healthy indefinitely.
 

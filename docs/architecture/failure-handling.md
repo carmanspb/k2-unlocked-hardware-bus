@@ -20,12 +20,14 @@ The scheduler distinguishes a request refused before transmission from the outco
 | --- | --- | --- |
 | Admission not possible | Ineligible context, active session, busy wire, or expired ordinary queued work | INVALID, BUSY, DEFERRED, or cancellation as applicable. No TX; no new response ambiguity. |
 | Uncertain admitted read | Missing applicable reply, invalid correlated response, or incomplete evidence | TIMEOUT or AMBIGUOUS as appropriate; retain the affected response-key fence. |
+| Protection verification blocked by a conflicting admitted lease | Unexpected protection event cannot obtain a safe wire boundary. | LEASE_CONFLICT; no additional TX. Klipper handles unverified protection. |
+| Readiness cutoff | Driver or topology readiness not established within the configured deadline and ownership is resolved. | NOT_READY or an expired topology result; no fabricated wire timeout or readiness. |
 | Existing fence | Request matches unresolved response ownership | READ_FENCED before TX. This is not another device timeout. |
 | Uncertain mutation | Admitted write, path, or topology change lacks a verified outcome | Quarantine applicable scope; escalate unresolved path/topology effects where required; never automatically replay. |
 | Transport-wide fault | UART or control failure, unclosed wire, critical deadline, or invalid invariant | Latch unhealthy state; emit a daemon-level typed fault. |
 | Device or metadata unavailable | An applicable identity, state, or optional fact cannot be established | Invalidate affected facts; optional absence does not establish core motor failure. |
 
-The local IPC status set in `src/ipc.h` also includes OK, CANCELLED, FAULT, and BLOCKED_LOADER. TIMEOUT is not a generic result for an uncertain write or response collection. The client rejects that result for an operation outside the safe-read contract.
+The local IPC status set in `src/ipc.h` also includes OK, CANCELLED, FAULT, BLOCKED_LOADER, LEASE_CONFLICT, and NOT_READY. TIMEOUT is not a generic result for an uncertain write or response collection. The client rejects that result for an operation outside the safe-read contract.
 
 The following diagram illustrates the decision, not a second runtime state machine. The actual scheduler collects replies before establishing final closure.
 
@@ -120,6 +122,8 @@ The client distinguishes DEFERRED, AMBIGUOUS, READ_FENCED, and TIMEOUT in `_do_w
 | Non-required CFS unit or metadata unavailable | Invalidate affected facts, keep unrelated verified devices distinct, and retain required identity boundaries. |
 | Required CFS path state unavailable during a print | Preserve known path identity, account for observation freshness/fences, and use the existing application protective pause and resume block. A pre-TX deferral is not a missed device reply, but a required active path still has a freshness bound. |
 | CFS path mutation uncertain or global bus fault | Emit a protective daemon fault. The Klipper client revokes readiness and disconnects; existing motor transport-loss handling can shut down Klipper. This differs from a recoverable required-path observation pause. |
+| Protection verification refused by an unresolved conflicting lease | Klipper invokes its unverified protection handling without waiting for a new transmission; the refusal does not itself declare a daemon-wide fault. |
+| Driver or topology readiness cutoff | Preserve the affected readiness interlock; no extra request or false readiness. |
 | Motor protection observation not verified | Use existing motor protection handling for an unverified-axis fault. The transport never supplies an invented healthy observation. |
 | Unexpected native transport loss | Existing transport-disconnect event; Klipper's motor handler invokes shutdown for reader/send errors when it is not already shut down. |
 

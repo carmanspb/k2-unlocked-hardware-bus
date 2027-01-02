@@ -1,4 +1,4 @@
-# Local Hardware Bus IPC v3
+# Local Hardware Bus IPC v4
 
 The daemon exclusively owns one UART. Klippy and the diagnostic client use a local Linux `AF_UNIX SOCK_SEQPACKET` endpoint with a private directory and same-effective-UID peer verification. The authenticated Klipper principal owns peripheral operations; diagnostic access is read-only. It has no network listener.
 
